@@ -24,7 +24,10 @@ internal static class AutomationAccess
         if(!client.Scopes.Contains(Scope(tool)))throw new InvalidOperationException("Dieser Bereich ist nicht freigegeben.");
         var accounts=data.Accounts.Where(a=>client.Accounts.Contains(a.Id)).ToList();string? requested=args["account_id"]?.GetValue<string>();
         if(requested!=null&&!accounts.Any(a=>a.Id==requested))throw new InvalidOperationException("Konto nicht freigegeben.");
-        return new(){Accounts=accounts,Entries=data.Entries.Where(e=>accounts.Any(a=>a.Id==e.AccountId)).ToList(),Rules=data.Rules,RecurringAssignments=data.RecurringAssignments};
+        var allowed=accounts.Select(a=>a.Id).ToHashSet();
+        return new(){Accounts=accounts,Entries=data.Entries.Where(e=>allowed.Contains(e.AccountId)).ToList(),Rules=data.Rules,
+            RecurringAssignments=data.RecurringAssignments,CategoryNames=data.CategoryNames,ArchivedCategories=data.ArchivedCategories,
+            StandingOrders=data.StandingOrders.Where(pair=>allowed.Contains(pair.Key)).ToDictionary()};
     }
     internal static AutomationDraft Prepare(BankData data,AutomationClient client,JsonObject args){
         Restrict(data,client,"prepare_transfer",args);

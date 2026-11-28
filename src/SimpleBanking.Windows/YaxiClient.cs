@@ -62,11 +62,25 @@ public sealed class YaxiClient : IDisposable
             // The synchronous SDK has no cancellation ABI. Never free its client while a request runs.
             var result = await Task.Run(() => Invoke(request));
             if (result["kind"]?.GetValue<string>() == "error")
-                throw new YaxiException(result["type"]?.GetValue<string>() ?? "Unknown",
-                    result["userMessage"]?.GetValue<string>() ?? result["message"]?.GetValue<string>() ?? "Bankanfrage fehlgeschlagen.");
+                throw MapError(result);
             return result;
         }
         finally { queue.Release(); }
+    }
+    internal static YaxiException MapError(JsonObject result)
+    {
+        string type = result["type"]?.GetValue<string>() ?? "Unknown";
+        string? bankMessage = result["userMessage"]?.GetValue<string>();
+        if (type != "ServiceBlocked")
+            return new(type, bankMessage ?? result["message"]?.GetValue<string>() ?? "Bankanfrage fehlgeschlagen.");
+
+        string guidance = result["code"]?.GetValue<int>() switch
+        {
+            0 => "Die Bank stellt für diese Anmeldung keine Konten über die Schnittstelle bereit. Prüfe, ob ein unterstütztes Konto vorhanden und der Drittanbieterzugriff freigegeben ist.",
+            1 => "Melde dich im Online-Banking an und erledige die dort angezeigte Aktion. Versuche es anschließend erneut.",
+            _ => "Die Bank blockiert den Zugriff. Prüfe den Zugang im Online-Banking oder wende dich an deine Bank."
+        };
+        return new(type, string.IsNullOrWhiteSpace(bankMessage) ? guidance : bankMessage + Environment.NewLine + guidance);
     }
     public void Dispose()
     {
@@ -118,8 +132,10 @@ internal static class LocalTicketMaker
     public static string Issue(YaxiKeys keys, string service, JsonNode? data, bool simplesendActivated,
         DateTimeOffset? timestamp = null, Guid? ticketId = null)
     {
-        if (service is not ("Accounts" or "Balances" or "Transactions" or "Transfer")) throw new ArgumentException("Unbekannter Yaxi-Dienst.");
-        if (service != "Transactions" && data != null) throw new ArgumentException("Dieser Dienst erwartet keine Ticketdaten.");
+        if (service is not ("Accounts" or "Balances" or "Transactions" or "Transfer" or "StandingOrders")) throw new ArgumentException("Unbekannter Yaxi-Dienst.");
+        if (service is not ("Transactions" or "StandingOrders") && data != null) throw new ArgumentException("Dieser Dienst erwartet keine Ticketdaten.");
+        if (service=="StandingOrders" && (data?["account"]?["iban"]==null || data?["account"]?["currency"]==null || data["range"]!=null))
+            throw new ArgumentException("Daueraufträge benötigen genau einen Kontobezug ohne Zeitraum.");
         if (service == "Transactions" && (data?["account"]?["iban"] == null || data?["account"]?["currency"] == null || data?["range"] == null))
             throw new ArgumentException("Kontobezug und Zeitraum fehlen.");
         bool transfer = service == "Transfer" && simplesendActivated;
@@ -144,21 +160,25 @@ internal static class LocalTicketMaker
 }
 
 public sealed record BankReply(bool Canceled, string? Value = null);
-public sealed class BankFlow(YaxiClient client)
+public sealed class BankFlow
 {
+    readonly Func<JsonObject,CancellationToken,Task<JsonObject>> call;
+    public BankFlow(YaxiClient client):this(client.CallAsync) {}
+    internal BankFlow(Func<JsonObject,CancellationToken,Task<JsonObject>> call) => this.call=call;
     // The UI must explicitly handle every confirmation, including VoP and account selection.
     public async Task<JsonObject> RunAsync(JsonObject start, string service,
         Func<JsonObject, Task<BankReply>> prompt, CancellationToken cancellation, bool allowInteractive = true)
     {
         var ticket = start["ticket"]?.GetValue<string>() ?? throw new ArgumentException("Ticket missing");
-        var result = await client.CallAsync(start, cancellation);
+        var result = await call(start, cancellation);
         for (int step = 0; step < 100; step++)
         {
             var kind = result["kind"]?.GetValue<string>();
             if (kind == "result")
             {
                 var expected = TicketClient.DecodeJwt(ticket)["data"]?["id"]?.GetValue<string>();
-                var actual = TicketClient.DecodeJwt(result["jwt"]!.GetValue<string>())["data"]?["ticketId"]?.GetValue<string>();
+                string jwt=result["jwt"]?.GetValue<string>()??throw new InvalidDataException("Die Bankantwort enthält keinen Ergebnisnachweis.");
+                var actual = TicketClient.DecodeJwt(jwt)["data"]?["ticketId"]?.GetValue<string>();
                 if (expected == null || expected != actual) throw new YaxiException("Protocol", "Bankantwort gehört nicht zu dieser Anfrage.");
                 return result;
             }
@@ -170,7 +190,7 @@ public sealed class BankFlow(YaxiClient client)
             var confirmation = kind != "dialog" || input?["kind"]?.GetValue<string>() == "confirmation";
             var context = (kind == "dialog" ? input?["context"] : result["context"])?.DeepClone()
                 ?? throw new YaxiException("Protocol", "Freigabekontext fehlt.");
-            result = await client.CallAsync(new JsonObject { ["op"] = confirmation ? "confirm" : "respond", ["service"] = service,
+            result = await call(new JsonObject { ["op"] = confirmation ? "confirm" : "respond", ["service"] = service,
                 ["ticket"] = ticket, ["context"] = context, ["input"] = answer.Value ?? "" }, cancellation);
         }
         throw new TimeoutException("Zu viele Freigabeschritte. Bitte Bankstatus prüfen.");

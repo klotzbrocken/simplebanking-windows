@@ -8,7 +8,9 @@ public sealed record PaymentTemplate(string Id,string Name,TransferDraft Draft,b
 internal static class SimpleSendLicense
 {
     internal static async Task Validate(string key,CancellationToken cancellation){
-        if(string.IsNullOrWhiteSpace(key))throw new InvalidOperationException("Bitte simplesend unter Einstellungen → Extras aktivieren.");
+        key=key.Trim();
+        if(key.Length==0)throw new InvalidOperationException("Bitte simplesend unter Einstellungen → Extras aktivieren.");
+        if(key.Length<20)throw new InvalidOperationException("Der Lizenzschlüssel ist zu kurz. Kopiere den vollständigen Schlüssel aus der Kaufbestätigung.");
         using var client=new HttpClient{Timeout=TimeSpan.FromSeconds(15)};client.DefaultRequestHeaders.Add("Polar-Version","2026-04");
         using var response=await client.PostAsJsonAsync("https://api.polar.sh/v1/customer-portal/license-keys/validate",new{key,organization_id="2f70b809-473d-4d9b-9be6-8209fcd45973"},cancellation);
         if(!response.IsSuccessStatusCode)throw new InvalidOperationException("Lizenz konnte nicht bestätigt werden (HTTP "+(int)response.StatusCode+").");
@@ -20,7 +22,7 @@ internal sealed partial class MainWindow
 {
     internal async void ActivateSimpleSend(){
         if(!RequireUnlocked())return;if(demo){MessageBox.Show(this,"simplesend ist im Demo-Modus als Simulation verfügbar. Es werden keine Zahlungs- oder Lizenzanfragen gesendet.");return;}
-        string? key=Prompt("simplesend aktivieren","Lizenzschlüssel",true);if(string.IsNullOrWhiteSpace(key))return;
+        string? key=Prompt("simplesend aktivieren","Vollständiger Lizenzschlüssel aus der Kaufbestätigung")?.Trim();if(key==null)return;
         try{await SimpleSendLicense.Validate(key,CancellationToken.None);if(!Unlocked)return;data.SimpleSendLicense=key;Save();MessageBox.Show(this,"Lizenz bestätigt. Für den Versand muss das separate Transfer-Schlüsselpaar im Build enthalten sein.");}catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException or InvalidOperationException or JsonException){MessageBox.Show(this,ex.Message,"Aktivierung nicht abgeschlossen");}
     }
     internal void OpenPayments(){
@@ -35,9 +37,19 @@ internal sealed partial class MainWindow
         table.CellDoubleClick+=(_,e)=>{if(e.RowIndex>=0&&table.Rows[e.RowIndex].Tag is PaymentTemplate p)Edit(p);};
         var actions=new FlowLayoutPanel{Dock=DockStyle.Bottom,AutoSize=true};actions.Controls.Add(DashboardWindow.ActionButton("Neu",()=>Edit(null)));actions.Controls.Add(DashboardWindow.ActionButton("Bearbeiten",()=>{if(table.CurrentRow?.Tag is PaymentTemplate p)Edit(p);}));actions.Controls.Add(DashboardWindow.ActionButton("Verwenden",()=>{if(table.CurrentRow?.Tag is PaymentTemplate p){window.Close();EditTransfer(p.Draft with{Date=null});}}));actions.Controls.Add(DashboardWindow.ActionButton("Favorit umschalten",()=>{if(table.CurrentRow?.Tag is PaymentTemplate p){if(!p.Favorite&&data.PaymentTemplates.Count(t=>t.Favorite&&t.Draft.AccountId==p.Draft.AccountId)>=4){MessageBox.Show(window,"Bis zu vier Favoriten pro Konto.");return;}int index=data.PaymentTemplates.IndexOf(p);data.PaymentTemplates[index]=p with{Favorite=!p.Favorite};try{Save();}catch{data.PaymentTemplates[index]=p;throw;}Reload();RefreshEntries();}}));actions.Controls.Add(DashboardWindow.ActionButton("Entfernen",()=>{if(table.CurrentRow?.Tag is PaymentTemplate p){int index=data.PaymentTemplates.IndexOf(p);data.PaymentTemplates.Remove(p);try{Save();}catch{data.PaymentTemplates.Insert(index,p);throw;}Reload();RefreshEntries();}}));window.Controls.Add(table);window.Controls.Add(actions);Reload();window.ShowDialog(this);
     }
-    void EditTransfer(TransferDraft? initial){
+    void EditTransfer(TransferDraft? initial,bool scheduled=false){
         if(!RequireUnlocked())return;var account=initial==null?SelectedAccount:data.Accounts.FirstOrDefault(a=>a.Id==initial.AccountId);if(account==null)return;if(account.Currency!="EUR"){MessageBox.Show(this,"simplesend unterstützt SEPA-Überweisungen in EUR. Bitte ein EUR-Konto auswählen.");return;}
-        using var form=new TransferWindow(account,initial,demo);if(form.ShowDialog(this)!=DialogResult.OK||form.Draft is not {} draft){if(initial!=null)ReleaseRoundup(initial);return;}
+        if(scheduled&&initial==null)initial=new(account.Id,"","",0,"",DateOnly.FromDateTime(DateTime.Today.AddDays(1)));
+        if(sidebarOpen&&initial?.RoundupId==null&&Visible)
+        {
+            OpenSidebarTransfer(account,initial);
+            return;
+        }
+        using var form=new TransferWindow(account,initial,demo);if(form.ShowDialog(this)!=DialogResult.OK){if(initial!=null)ReleaseRoundup(initial);return;}
+        CommitTransfer(form);
+    }
+    void CommitTransfer(TransferWindow form){
+        if(!Unlocked||form.Draft is not {} draft)return;
         if(form.SaveTemplate){ReleaseRoundup(draft);draft=draft with{RoundupId=null,InstantOnly=false};string? name=Prompt("Vorlage speichern","Name der Vorlage");if(!string.IsNullOrWhiteSpace(name)){data.PaymentTemplates.Add(new(Guid.NewGuid().ToString("N"),name,draft));Save();}return;}
         if(!form.SendRequested){ReleaseRoundup(draft);draft=draft with{RoundupId=null};data.Drafts.Add(draft);Save();status.Text="Überweisungsentwurf gespeichert";return;}SendPayment(draft);
     }
@@ -58,7 +70,7 @@ internal sealed partial class MainWindow
             record=record with{State="Übermittlung begonnen",TicketId=TicketClient.DecodeJwt(ticket)["data"]?["id"]?.GetValue<string>()};data.Payments.Add(record);UpdateRoundupPayment(draft,"Übermittlung begonnen");Save();began=true;
             var request=new JsonObject{["op"]="transfer",["instantOnly"]=draft.InstantOnly,["ticket"]=ticket,["debtorIban"]=account.Iban,["debtorCurrency"]="EUR",["credentials"]=new JsonObject{["connectionId"]=connection.ProviderId,["userId"]=connection.UserId,["password"]=connection.Password,["connectionData"]=connection.ConnectionData==null?null:JsonSerializer.SerializeToNode(connection.ConnectionData)},["transfer"]=new JsonObject{["amount"]=draft.Amount.ToString("0.00",CultureInfo.InvariantCulture),["currency"]="EUR",["iban"]=draft.Iban,["name"]=draft.Name,["purpose"]=draft.Purpose,["endToEndId"]=record.Id}};
             if(draft.Date is {} date)request["executionUnix"]=new DateTimeOffset(date.ToDateTime(new TimeOnly(12),DateTimeKind.Local)).ToUnixTimeSeconds();
-            var response=await new BankFlow(client).RunAsync(request,"Transfer",r=>BankDialogs.Prompt(this,client,ticket,callback,r,timeout.Token),timeout.Token);
+            var response=await new BankFlow(client).RunAsync(request,"Transfer",r=>PromptBankApproval(connection,client,ticket,callback,r,timeout.Token),timeout.Token);
             if(response["connectionData"] is JsonArray){var index=data.Connections.FindIndex(c=>c.Id==connection.Id);data.Connections[index]=BankReadAccess.UpdatedConsent(connection,response);}
             data.Payments[data.Payments.FindIndex(p=>p.Id==record.Id)]=record with{State="Von Bank angenommen"};UpdateRoundupPayment(draft,"Übertragen");Save();status.Text="Überweisungsauftrag von der Bank angenommen";outcome=status.Text;
         }catch(Exception ex){if(began){data.Payments[data.Payments.FindIndex(p=>p.Id==record.Id)]=record with{State="Ausgang unklar"};UpdateRoundupPayment(draft,"Ausgang unklar");try{Save();}catch(IOException){}status.Text="Bankausgang unklar — Journal und Bank prüfen, nicht erneut senden.";}else {ReleaseRoundup(draft);status.Text="Nicht gesendet: "+(ex is InvalidOperationException?ex.Message:ex.GetType().Name);}outcome=status.Text;if(!inlineConfirmed)MessageBox.Show(this,status.Text,"simplesend");}

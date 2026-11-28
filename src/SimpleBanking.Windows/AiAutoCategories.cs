@@ -21,7 +21,7 @@ internal sealed partial class MainWindow
             var ruled=AssignmentRules.Sorted(data.Rules).Where(r=>r.Category!=null).SelectMany(r=>MatchRule(r,data.Entries.Where(e=>e.AccountId==accountId))).Select(e=>e.Id).ToHashSet();var candidates=data.Entries.Where(e=>e.AccountId==accountId&&newIds.Contains(e.Id)&&!ruled.Contains(e.Id)&&NeedsAutomaticCategory(e)).ToArray();
             foreach(var rows in candidates.Chunk(50)){
                 if(!Unlocked||epoch!=Volatile.Read(ref securityEpoch)||!data.Ai.AutomaticCategories)return;cancellation.ThrowIfCancellationRequested();
-                var categories=demo?Enumerable.Range(0,rows.Length).ToDictionary(i=>i,_=>"Sonstiges"):AiAssistant.ParseCategories(await AiAssistant.Complete(config,AiAssistant.CategoryPrompt,AiAssistant.Context(rows),cancellation),rows.Length);
+                var categories=demo?Enumerable.Range(0,rows.Length).ToDictionary(i=>i,_=>"Sonstiges"):await AiAssistant.Categorize(config,rows,CategoryChoices(),cancellation);
                 if(!Unlocked||epoch!=Volatile.Read(ref securityEpoch)||!data.Ai.AutomaticCategories)return;
                 var previous=data.Entries.ToList();
                 foreach(var pair in categories){int index=data.Entries.FindIndex(e=>e.AccountId==accountId&&e.Id==rows[pair.Key].Id);if(index>=0&&data.Entries[index]==rows[pair.Key]&&NeedsAutomaticCategory(data.Entries[index]))data.Entries[index]=data.Entries[index] with{Category=pair.Value};}

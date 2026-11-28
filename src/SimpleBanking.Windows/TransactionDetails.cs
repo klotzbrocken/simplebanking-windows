@@ -6,8 +6,7 @@ internal sealed partial class TransactionDetails : Form
     readonly Func<string>? reminderStatus;
     Func<bool> flushNote=()=>true;
     internal bool FlushNote()=>flushNote();
-    static readonly string[] categories = ["Einkommen","Essen & Alltag","Abos & Digital","Shopping","Versicherungen","Mobilität","Wohnen & Kredit","Sonstiges","Gastronomie","Sparen","Freizeit","Gehalt","Gesundheit","Umbuchungen"];
-    public TransactionDetails(Entry entry, bool hidden, Action<Entry> save, Func<Entry,byte[]?,Entry>? saveMerchantLogo = null,Action<Entry>? createMerchantRule = null,Func<string>? reminderStatus=null)
+    public TransactionDetails(Entry entry, bool hidden, Action<Entry> save, Func<Entry,byte[]?,Entry>? saveMerchantLogo = null,Action<Entry>? createMerchantRule = null,Func<string>? reminderStatus=null,IReadOnlyDictionary<string,string>? categories=null,Action<Entry>? recurringAssignment=null)
     {
         this.entry=entry;this.save=save;this.reminderStatus=reminderStatus;
         Text="Buchungsdetails";ClientSize=new Size(400,688);StartPosition=FormStartPosition.CenterParent;
@@ -57,9 +56,32 @@ internal sealed partial class TransactionDetails : Form
         if(!string.IsNullOrWhiteSpace(entry.AdditionalInformation))Field(details,"Buchungstext",entry.AdditionalInformation);
         var categoryCard=Card();categoryCard.FlowDirection=FlowDirection.LeftToRight;categoryCard.Padding=new Padding(16,12,16,12);categoryCard.Controls.Add(new Label{Text="Kategorie",BackColor=Color.Transparent,Width=104,Height=28,TextAlign=ContentAlignment.MiddleLeft,Margin=Padding.Empty});
         var category=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Width=212,Margin=Padding.Empty};
-        category.Items.AddRange(categories);if(!categories.Contains(entry.Category))category.Items.Add(entry.Category);category.SelectedItem=entry.Category;
-        category.SelectedIndexChanged+=(_,_)=>{var changed=this.entry with {Category=category.SelectedItem?.ToString()??entry.Category};save(changed);this.entry=changed;};categoryCard.Controls.Add(category);
+        var choices=(categories ?? BookingCategories.BuiltIn.ToDictionary(key=>key)).ToDictionary(pair=>pair.Key,pair=>pair.Value);
+        choices.TryAdd(entry.Category,entry.Category.StartsWith("custom/",StringComparison.Ordinal)?"Unkategorisiert":entry.Category);
+        category.DisplayMember="Value";
+        category.ValueMember="Key";
+        category.DataSource=choices.OrderBy(pair=>pair.Value).ToList();
+        category.SelectedValue=entry.Category;
+        category.SelectedIndexChanged+=(_,_)=>{if(category.SelectedValue is string key){var changed=this.entry with {Category=key};save(changed);this.entry=changed;}};categoryCard.Controls.Add(category);
+        if(entry.Amount<0&&recurringAssignment!=null)
+        {
+            var classification=Card();
+            Label(classification,"Wiederkehrende Zahlung",13,true);
+            classification.Controls.Add(DashboardWindow.ActionButton("Abo-Zuordnung ändern …",()=>recurringAssignment(this.entry)));
+        }
         if(entry.PurposeCode.Length>0)Label(details,"Zweckcode: "+entry.PurposeCode,11);if(entry.BankTransactionCode.Length>0)Field(details,"Buchungsart der Bank",entry.BankTransactionCode);
+        if(!hidden&&entry.BankRecord is {} record)
+        {
+            var raw=Card();
+            raw.Controls.Add(DashboardWindow.ActionButton("Bankrohdaten anzeigen …",()=>
+            {
+                using var dialog=new Form{Text="Bankrohdaten",ClientSize=new Size(640,430),StartPosition=FormStartPosition.CenterParent};
+                dialog.Controls.Add(new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,WordWrap=false,
+                    ScrollBars=ScrollBars.Both,Text=System.Text.Json.Nodes.JsonNode.Parse(record)?.ToJsonString(
+                        new System.Text.Json.JsonSerializerOptions{WriteIndented=true})??record});
+                dialog.ShowDialog(this);
+            }));
+        }
         if(!string.IsNullOrWhiteSpace(entry.CounterpartyIban))Field(details,"IBAN",entry.CounterpartyIban,true);if(!string.IsNullOrWhiteSpace(entry.CounterpartyBic))Field(details,"BIC (SWIFT)",entry.CounterpartyBic,true);
         void ChangeLogo(byte[]? bytes,bool shared) {
             try {

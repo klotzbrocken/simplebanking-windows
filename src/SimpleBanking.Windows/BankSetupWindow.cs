@@ -23,6 +23,7 @@ internal sealed class BankSetupWindow : Form
     readonly Button search = new() { Text = "Bank suchen", AutoSize = true };
     readonly Button connect = new() { Text = "Konten abrufen", AutoSize = true };
     readonly CancellationTokenSource lifetime = new();
+    readonly List<string> setupDiagnostics=[];
     readonly System.Windows.Forms.Timer searchDebounce = new() { Interval = 350 };
     bool busy;
     public BankConnection? Connection { get; private set; }
@@ -44,6 +45,7 @@ internal sealed class BankSetupWindow : Form
     Panel? strength;
     public string? MasterPassword => firstRun ? master.Text : null;
     public bool DemoRequested { get; private set; }
+    internal List<TanMethod> AvailableTanMethods {get;private set;}=[];
     public bool RestoreRequested { get; private set; }
     public BankSetupWindow(YaxiSettings settings, bool firstRun = false)
     {
@@ -57,13 +59,27 @@ internal sealed class BankSetupWindow : Form
             var imageRect=new Rectangle(e.Bounds.Left+gap,e.Bounds.Top+(e.Bounds.Height-side)/2,side,side);
             if(logo!=null)e.Graphics.DrawImage(logo,imageRect);
             else {using var pen=new Pen(e.ForeColor);e.Graphics.DrawRectangle(pen,imageRect);}
-            TextRenderer.DrawText(e.Graphics,bank.Name,banks.Font,new Rectangle(imageRect.Right+gap,e.Bounds.Top,e.Bounds.Width-side-3*gap,e.Bounds.Height),e.ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);e.DrawFocusRectangle();
+            var countries = (bank.Model["countries"] as JsonArray)?
+                .Select(code => code?.GetValue<string>())
+                .Where(code => code is { Length: 2 } && code.All(char.IsAsciiLetter))
+                .Select(code => code!.ToUpperInvariant()).Distinct().ToArray() ?? [];
+            string label = countries.Length == 0 ? bank.Name : bank.Name + " · " + string.Join(", ",countries);
+            TextRenderer.DrawText(e.Graphics,label,banks.Font,new Rectangle(imageRect.Right+gap,e.Bounds.Top,e.Bounds.Width-side-3*gap,e.Bounds.Height),e.ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);e.DrawFocusRectangle();
         };
         Text = "simplebanking"; ClientSize = new Size(460, 520);
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent; BackColor = SystemColors.Window;
         Font = new Font("Segoe UI", 13, FontStyle.Regular, GraphicsUnit.Pixel); Padding = new Padding(40, 28, 40, 20);
-        footer.Controls.Add(next); footer.Controls.Add(back);
+        var copyDiagnostics=new Button{Text="Diagnose kopieren",AutoSize=true,Height=34};
+        copyDiagnostics.Click+=(_,_) =>
+        {
+            var assembly=typeof(BankSetupWindow).Assembly;
+            string version=assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute),false)
+                .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion??assembly.GetName().Version?.ToString()??"";
+            try {Clipboard.SetText(string.Join(Environment.NewLine,new[]{"app: "+version}.Concat(setupDiagnostics)));}
+            catch(System.Runtime.InteropServices.ExternalException){message.Text="Die Diagnose konnte nicht in die Zwischenablage kopiert werden.";}
+        };
+        footer.Controls.Add(next); footer.Controls.Add(back);footer.Controls.Add(copyDiagnostics);
         Controls.Add(page); Controls.Add(footer);
         next.Click += async (_, _) => {
             if (step == 0) RenderStep(1);
@@ -301,8 +317,8 @@ internal sealed class BankSetupWindow : Form
         if (busy || lifetime.IsCancellationRequested) return;
         busy = true; search.Enabled = connect.Enabled = next.Enabled = back.Enabled = false;
         try { await action(); }
-        catch (OperationCanceledException) { if (!closeRequested && step is 4 or 9) RenderStep(3); message.Text = "Einrichtung abgebrochen. Keine Kontodaten gespeichert."; }
-        catch (Exception e) { if (step is 4 or 9) RenderStep(3); message.Text = e is YaxiException or InvalidOperationException ? e.Message : "Bankaufruf fehlgeschlagen: " + e.GetType().Name; }
+        catch (OperationCanceledException) { setupDiagnostics.Add("Einrichtung abgebrochen"); if (!closeRequested && step is 4 or 9) RenderStep(3); message.Text = "Einrichtung abgebrochen. Keine Kontodaten gespeichert."; }
+        catch (Exception e) { setupDiagnostics.Add("Bankaufruf fehlgeschlagen: "+e.GetType().Name); if (step is 4 or 9) RenderStep(3); message.Text = e is YaxiException or InvalidOperationException ? e.Message : "Bankaufruf fehlgeschlagen: " + e.GetType().Name; }
         finally { busy = false; search.Enabled = connect.Enabled = !lifetime.IsCancellationRequested; back.Enabled = !lifetime.IsCancellationRequested; next.Enabled = !lifetime.IsCancellationRequested && (step != 2 || banks.SelectedItem != null); }
         if (closeRequested) { Close(); return; }
         if (Connection != null && Accounts.Count > 0) RenderStep(6);
@@ -311,25 +327,36 @@ internal sealed class BankSetupWindow : Form
     {
         if (query.Text.Trim().Length < 2) { message.Text = "Mindestens zwei Zeichen eingeben."; return; }
         var term = query.Text.Trim();
+        setupDiagnostics.Add("Banksuche gestartet");
         stepTitle.Text = "Bank wird gesucht …"; stepSubtitle.Text = "Suche nach deiner Bank oder IBAN"; progress.Value = 1; message.Text = "Banksuche läuft …";
         using var tickets = new TicketClient(settings); using var client = new YaxiClient(settings.Integration);
         var ticket = await tickets.IssueAsync("Accounts", null, lifetime.Token);
         var result = await client.CallAsync(new JsonObject { ["op"] = "search", ["ticket"] = ticket, ["term"] = term }, lifetime.Token);
         if (query.Text.Trim() != term) return;
+        setupDiagnostics.Add("Banksuche beantwortet");
         banks.DataSource = result["items"]!.AsArray().Select(n => new BankChoice(n!["name"]!.GetValue<string>(), n.AsObject())).ToList();
         stepTitle.Text = "Bank auswählen"; stepSubtitle.Text = "Wähle deine Bank aus der Liste"; progress.Value = 2; message.Text = $"{banks.Items.Count} Banken gefunden.";
     }
     async Task Connect()
     {
         if (banks.SelectedItem is not BankChoice b) return;
+        setupDiagnostics.Add("Kontenabruf gestartet");
         RenderStep(4); stepTitle.Text = "Zugangsdaten"; stepSubtitle.Text = "Gib deine Bankdaten ein und bestätige die Sicherheitsfreigabe"; progress.Value = 3; message.Text = "Konten werden angefordert …";
         using var tickets = new TicketClient(settings); using var client = new YaxiClient(settings.Integration);
         var ticket = await tickets.IssueAsync("Accounts", null, lifetime.Token);
         var credentials = new JsonObject { ["connectionId"] = b.Model["id"]!.DeepClone(), ["userId"] = user.Enabled ? user.Text : null, ["password"] = pin.Enabled ? pin.Text : null };
         using var callback = new LoopbackCallback();
+        AvailableTanMethods=[];
         var result = await new BankFlow(client).RunAsync(new JsonObject { ["op"] = "accounts", ["ticket"] = ticket, ["credentials"] = credentials }, "Accounts",
-            r => PromptInline(client, ticket, callback, r), lifetime.Token);
+            r =>
+            {
+                setupDiagnostics.Add("Freigabeschritt: "+(r["kind"]?.GetValue<string>()??"unbekannt"));
+                var offered=TanMethods.Offered(r);
+                if(offered.Count>0)AvailableTanMethods=offered;
+                return PromptInline(client,ticket,callback,r);
+            }, lifetime.Token);
         lifetime.Token.ThrowIfCancellationRequested();
+        setupDiagnostics.Add("Kontenabruf beantwortet");
         var payload = TicketClient.DecodeJwt(result["jwt"]!.GetValue<string>())["data"]?["data"];
         var array = payload as JsonArray ?? payload?["accounts"] as JsonArray ?? throw new InvalidDataException("Kontenliste fehlt.");
         var localId = Guid.NewGuid().ToString("N");
@@ -371,7 +398,9 @@ internal sealed class LoopbackCallback : IDisposable
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token); deadline.CancelAfter(TimeSpan.FromSeconds(3));
                 using var stream = client.GetStream(); using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true);
                 var line = await reader.ReadLineAsync(deadline.Token);
-                bool valid = line != null && line.Length < 4096 && line.StartsWith("GET " + path + " ", StringComparison.Ordinal);
+                bool valid = line != null && line.Length < 4096 &&
+                    (line.StartsWith("GET " + path + " ",StringComparison.Ordinal)||
+                     line.StartsWith("GET " + path + "?",StringComparison.Ordinal));
                 // A callback is merely a return signal. Only the SDK can report banking success.
                 var body = valid ? "Bitte zu simplebanking zurueckkehren und den Bankstatus abfragen." : "Not found";
                 var bytes = Encoding.UTF8.GetBytes($"HTTP/1.1 {(valid ? "200 OK" : "404 Not Found")}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}");
@@ -384,14 +413,17 @@ internal sealed class LoopbackCallback : IDisposable
 
 internal static class BankDialogs
 {
-    public static async Task<BankReply> Prompt(IWin32Window owner, YaxiClient client, string ticket, LoopbackCallback callback, JsonObject result, CancellationToken cancellation)
+    public static Task<BankReply> Prompt(IWin32Window owner, YaxiClient client, string ticket, LoopbackCallback callback, JsonObject result, CancellationToken cancellation,int selectedMethod=-1)
+        => Prompt(owner,client.CallAsync,ticket,callback,result,cancellation,selectedMethod);
+
+    internal static async Task<BankReply> Prompt(IWin32Window owner, Func<JsonObject,CancellationToken,Task<JsonObject>> call, string ticket, LoopbackCallback callback, JsonObject result, CancellationToken cancellation,int selectedMethod=-1)
     {
         cancellation.ThrowIfCancellationRequested();
         var kind = result["kind"]!.GetValue<string>();
         string? url = result["url"]?.GetValue<string>();
         if (kind == "redirectHandle")
         {
-            var registered = await client.CallAsync(new JsonObject { ["op"] = "registerRedirect", ["ticket"] = ticket, ["handle"] = result["handle"]!.DeepClone(), ["redirectUri"] = callback.Uri }, cancellation);
+            var registered = await call(new JsonObject { ["op"] = "registerRedirect", ["ticket"] = ticket, ["handle"] = result["handle"]!.DeepClone(), ["redirectUri"] = callback.Uri }, cancellation);
             url = registered["url"]!.GetValue<string>();
         }
         using var form = new Form { Text = "Bankfreigabe", Width = 630, Height = 560, StartPosition = FormStartPosition.CenterParent };
@@ -408,6 +440,7 @@ internal static class BankDialogs
             var selection = new ComboBox { Width = 520, DropDownStyle = ComboBoxStyle.DropDownList };
             if (inputKind == "field") panel.Controls.Add(field);
             if (inputKind == "selection") { foreach (var option in input!["options"]!.AsArray()) selection.Items.Add(option!["label"]!.GetValue<string>() + " " + option["explanation"]?.GetValue<string>()); panel.Controls.Add(selection); }
+            if(selectedMethod>=0&&selectedMethod<selection.Items.Count)selection.SelectedIndex=selectedMethod;
             if (url != null) {
                 if (!System.Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https") throw new InvalidDataException("Bank lieferte keine HTTPS-Weiterleitung.");
                 var open = new Button { Text = "Bankfreigabe im Browser öffnen", AutoSize = true };

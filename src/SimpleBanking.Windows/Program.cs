@@ -7,6 +7,14 @@ internal static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        if(args.SequenceEqual(["--version"]) || (args.Contains("--cli") && args.Contains("--version")))
+        {
+            var assembly=typeof(Program).Assembly;
+            var version=(Attribute.GetCustomAttribute(assembly,typeof(System.Reflection.AssemblyInformationalVersionAttribute))
+                as System.Reflection.AssemblyInformationalVersionAttribute)?.InformationalVersion;
+            Console.WriteLine(version ?? assembly.GetName().Version?.ToString() ?? "Entwicklungs-Build");
+            return 0;
+        }
         if(args.Contains("--mcp"))return LocalAutomation.RunMcp(args.Contains("--demo"));
         if(args.Contains("--cli"))return LocalAutomation.RunCli(args);
         if (args.Contains("--self-test")) return SelfTests.Run(args);
@@ -36,6 +44,8 @@ internal sealed class TrayContext : ApplicationContext
     readonly System.Windows.Forms.Timer trayRepairTimer;
     readonly System.Windows.Forms.Timer activationTimer;
     readonly System.Windows.Forms.Timer reminderTimer=new(){Interval=30000};
+    readonly System.Windows.Forms.Timer updateTimer=new(){Interval=10000};
+    readonly CancellationTokenSource updateLifetime=new();
     int shownReminders;
     bool bankApprovalNotification;
     long lastDoubleClick;
@@ -44,6 +54,21 @@ internal sealed class TrayContext : ApplicationContext
     public TrayContext(bool demo, bool smoke, string? renderPath, EventWaitHandle activation)
     {
         window = new MainWindow(demo);
+        window.LiveSetupRequested += () =>
+        {
+            try
+            {
+                var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!);
+                if (string.Equals(Path.GetFileNameWithoutExtension(start.FileName),"dotnet",StringComparison.OrdinalIgnoreCase))
+                    start.ArgumentList.Add(typeof(Program).Assembly.Location);
+                using var live = System.Diagnostics.Process.Start(start);
+                if (demo) ExitThread();
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                MessageBox.Show(window,"simplebanking konnte für die Bankeinrichtung nicht geöffnet werden.");
+            }
+        };
         flyout = new BalanceFlyout(window);
         var menu = new ContextMenuStrip();
         menu.Items.Add("simplebanking öffnen", null, (_, _) => Open());
@@ -71,6 +96,23 @@ internal sealed class TrayContext : ApplicationContext
         activationTimer = new() { Interval = 250 };
         activationTimer.Tick += (_, _) => { if (activation.WaitOne(0)) Open(); };
         activationTimer.Start();MainForm=window;flyout.RestoreWidget();
+        if(!demo&&!smoke)
+        {
+            updateTimer.Tick+=async (_,_) =>
+            {
+                updateTimer.Stop();
+                try
+                {
+                    if(!window.IsDemo)window.SetAvailableUpdate(await AppUpdater.Check(true,updateLifetime.Token));
+                }
+                catch(Exception e) when(e is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException) {}
+                finally
+                {
+                    if(!exiting){updateTimer.Interval=6*60*60*1000;updateTimer.Start();}
+                }
+            };
+            updateTimer.Start();
+        }
         if (smoke)
         {
             smokeTimer = new() { Interval = 2000 };
@@ -93,7 +135,7 @@ internal sealed class TrayContext : ApplicationContext
     void Open() { if(exiting)return;if(window.IsDisposed||flyout.IsDisposed){ExitThread();return;}if(!flyout.IsPinned)flyout.Hide(); window.OpenMainWindow(); }
     protected override void ExitThreadCore()
     {
-        if(exiting)return;exiting = true; MainForm=null;reminderTimer.Dispose();clickTimer.Dispose(); activationTimer.Dispose(); smokeTimer?.Dispose(); trayRepairTimer.Dispose(); tray.Visible = false; tray.Dispose(); trayIcon.Dispose(); flyout.Dispose(); window.Dispose(); base.ExitThreadCore();
+        if(exiting)return;exiting = true; MainForm=null;updateTimer.Dispose();updateLifetime.Cancel();updateLifetime.Dispose();reminderTimer.Dispose();clickTimer.Dispose(); activationTimer.Dispose(); smokeTimer?.Dispose(); trayRepairTimer.Dispose(); tray.Visible = false; tray.Dispose(); trayIcon.Dispose(); flyout.Dispose(); window.Dispose(); base.ExitThreadCore();
     }
 }
 
@@ -120,12 +162,17 @@ internal sealed partial class MainWindow : Form
     readonly Dictionary<string,RecurringSummary> recurringCache = new();
     DateOnly? recurringDate;
     internal AppPreferences Preferences { get; private set; }
+    internal bool IsDemo => demo;
+    internal decimal? EstimatedAvailable { get; private set; }
+    readonly bool launchedInDemo;
+    internal event Action? LiveSetupRequested;
     internal ThemePalette Theme=>ThemePalette.For(Preferences);
     readonly System.Windows.Forms.Timer refreshTimer = new();
     public MainWindow(bool demo, string? storageDirectory = null,IHelloKeys? helloKeys=null)
     {
         this.demo = demo;this.helloKeys=helloKeys;
         AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
+        launchedInDemo=demo && storageDirectory==null;
         Preferences=demo||storageDirectory!=null?new AppPreferences{Ephemeral=true}:AppPreferences.Load();
         Icon=AppArtwork.CreateTrayIcon();Disposed+=(_,_)=>{Icon?.Dispose();aiCategoryCancellation?.Cancel();};
         Paint+=(_,e)=>{if(Theme.Border is {} border){using var pen=new Pen(border,3);e.Graphics.DrawRectangle(pen,1,1,ClientSize.Width-3,ClientSize.Height-3);}};
@@ -140,7 +187,8 @@ internal sealed partial class MainWindow : Form
         BalanceChanged+=()=>{
             accountStrip.Visible=!IsLocked && data.Accounts.Count>1;
             accountStrip.UpdateAccounts(data.Accounts,accounts.SelectedIndex,unifiedAccounts,BalancePresentation.Create(CurrentBalance,Preferences),Theme.BankLogos);
-            transactionList.Visible=!IsLocked;
+            if(IsLocked)CloseSidebarDashboard();
+            transactionList.Visible=!IsLocked&&sidebarDashboard is not {IsDisposed:false}&&sidebarTransfer is not {IsDisposed:false};
             if(IsLocked)status.Text=NeedsSetup?"Richte simplebanking ein, um dein Konto zu verbinden.":"Mit deinem Masterpasswort entsperren.";
         };
         var toolbar = new FlowLayoutPanel { Name="HeaderTools",Visible=false, Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12, 5, 12, 5) };
@@ -166,6 +214,7 @@ internal sealed partial class MainWindow : Form
             more.Items.Add(item.Title, null, (_, _) => item.Run());
         var footer=new Panel{Dock=DockStyle.Bottom,Height=46,Padding=new Padding(10,8,10,8),BackColor=Color.FromArgb(248,250,249),Name="TransactionFooter"};
         var footerLeft=new FlowLayoutPanel{Dock=DockStyle.Left,Width=200,WrapContents=false};
+        footerLeft.Controls.Add(new HeaderIcon("categories","Seitenleiste ein- oder ausblenden",ToggleTransactionSidebar,()=>sidebarOpen));
         footerLeft.Controls.Add(new HeaderIcon("dashboard","Dashboard",Dashboard));var inboxButton=new HeaderIcon("inbox","Attention Inbox",OpenAttentionInbox);footerLeft.Controls.Add(inboxButton);
         var moreButton = new HeaderIcon("more","Weitere Aktionen", () => more.Show(Cursor.Position));footerLeft.Controls.Add(moreButton);
         foreach(Control icon in footerLeft.Controls){icon.Size=new Size(24,24);icon.Margin=new Padding(0,0,4,0);}
@@ -173,7 +222,7 @@ internal sealed partial class MainWindow : Form
         var sendLabel=new Label{Text="Senden",AutoSize=false,Size=new Size(56,24),TextAlign=ContentAlignment.MiddleLeft,Font=new Font("Segoe UI",14,GraphicsUnit.Pixel),Cursor=Cursors.Hand};sendLabel.Click+=(_,_)=>{if(sendButton.Enabled)Transfer();};footer.Controls.Add(sendLabel);
         void LayoutSend(){sendButton.Location=new Point(footer.ClientSize.Width-96,10);sendLabel.Location=new Point(footer.ClientSize.Width-64,10);}footer.SizeChanged+=(_,_)=>LayoutSend();LayoutSend();BalanceChanged+=()=>sendLabel.Enabled=!IsLocked&&SelectedAccount?.Currency=="EUR";
         BalanceChanged+=()=>{footerLeft.Enabled=!IsLocked;inboxButton.Badge=AttentionCount();inboxButton.Invalidate();sendButton.Enabled=!IsLocked&&SelectedAccount?.Currency=="EUR";};Disposed+=(_,_)=>more.Dispose();toolbar.Controls.Add(filterPills);
-        var resetFilters=new LinkLabel{Text="Filter zurücksetzen",AutoSize=true,Margin=new Padding(0,7,0,0),LinkColor=ExportDesign.Accent,LinkBehavior=LinkBehavior.HoverUnderline};resetFilters.LinkClicked+=(_,_)=>{bookingFilters.Clear();RefreshFilterPills();RefreshEntries();};filterSummary.Controls.Add(filterResult);filterSummary.Controls.Add(resetFilters);toolbar.Controls.Add(filterSummary);
+        var resetFilters=new LinkLabel{Text="Filter zurücksetzen",AutoSize=true,Margin=new Padding(0,7,0,0),LinkColor=ExportDesign.Accent,LinkBehavior=LinkBehavior.HoverUnderline};resetFilters.LinkClicked+=(_,_)=>{bookingFilters.Clear();seriesEntries=null;RefreshFilterPills();RefreshEntries();};filterSummary.Controls.Add(filterResult);filterSummary.Controls.Add(resetFilters);toolbar.Controls.Add(filterSummary);
         BalanceChanged += () => Invalidate(true);
         transactionList.OpenEntry += OpenEntryDetail;transactionList.RenameMerchant+=RenameMerchant;transactionList.CreateMerchantRule+=SaveMerchantRuleFromEntry;transactionList.ResetMerchant+=entry=>SetMerchantOverride(entry,null);
         transactionList.ToggleRead += entry => {
@@ -183,7 +232,7 @@ internal sealed partial class MainWindow : Form
         };
         status.TextChanged+=(_,_)=>status.Visible=!string.IsNullOrWhiteSpace(status.Text)&&status.Text is not ("Entsperrt" or "Gesperrt" or "DEMO · Beispieldaten")&&!status.Text.StartsWith("Mit deinem")&&!status.Text.StartsWith("Gesperrt ·");
         toolbar.BackColor=footer.BackColor=footerLeft.BackColor=Color.Transparent;
-        Controls.Add(transactionList); Controls.Add(toolbar); Controls.Add(header); Controls.Add(status);Controls.Add(footer);
+        Controls.Add(transactionList); Controls.Add(transactionSidebar); Controls.Add(toolbar); Controls.Add(header); Controls.Add(status);Controls.Add(footer);
         accounts.SelectedIndexChanged += (_, _) => { unifiedAccounts = false; RefreshEntries(); }; search.TextChanged += (_, _) => RefreshEntries();
         if (demo) { data = DemoData.Create(); password = null; Populate(); status.Text = "DEMO · Beispieldaten"; }
         else { status.Text = "Gesperrt · Zum Entsperren auf … klicken"; balance.Text = "Willkommen"; }
@@ -212,9 +261,11 @@ internal sealed partial class MainWindow : Form
             var account=data.Accounts[i];
             if(string.IsNullOrEmpty(account.BankName))data.Accounts[i]=account with { BankName=data.Connections.FirstOrDefault(c=>c.Id==account.ConnectionId)?.Name };
         }
+        bool all=unifiedAccounts;
         var id = SelectedAccount?.Id; accounts.DataSource = null; accounts.Items.Clear(); accounts.DisplayMember = nameof(Account.Name);
         accounts.Items.AddRange(data.Accounts.Cast<object>().ToArray());
         if (data.Accounts.Count > 0) accounts.SelectedIndex = Math.Max(0, data.Accounts.FindIndex(a => a.Id == id));
+        unifiedAccounts=all;
         RefreshEntries();
     }
     internal IReadOnlyList<Account> FlyoutAccounts() => Unlocked ? data.Accounts : Array.Empty<Account>();
@@ -227,8 +278,8 @@ internal sealed partial class MainWindow : Form
     internal bool BalancesHidden => hiddenBalance || !Unlocked;
     internal event Action? BalanceChanged;
     internal event Action? NewBookings;
-    internal void SelectFlyoutAccount(int index) { if (bankBusy) return; unifiedAccounts = false; if (index >= 0 && index < accounts.Items.Count) accounts.SelectedIndex = index; RefreshEntries(); }
-    internal void SelectAllAccounts() { if (bankBusy) return; unifiedAccounts = true; RefreshEntries(); }
+    internal void SelectFlyoutAccount(int index) { if (bankBusy) return; seriesEntries=null; unifiedAccounts = false; if (index >= 0 && index < accounts.Items.Count) accounts.SelectedIndex = index; RefreshEntries(); }
+    internal void SelectAllAccounts() { if (bankBusy) return; seriesEntries=null; unifiedAccounts = true; RefreshEntries(); }
     internal void OpenSettings() { if(!RequireUnlocked())return; using var settings = new SettingsWindow(this); settings.ShowDialog(this); }
     internal void BackupFromSettings() => Backup();
     internal void RestoreFromSettings() => Restore();
@@ -258,6 +309,7 @@ internal sealed partial class MainWindow : Form
     void RefreshFilterPills(){foreach(var pill in filterPills.Controls.OfType<FilterPill>()){pill.Selected=pill.Tag is BookingFilter f&&(f==BookingFilter.All?bookingFilters.Count==0:bookingFilters.Contains(f));pill.Invalidate();}Invalidate(true);}
     void SetHeaderLayers(HeaderLayers value)
     {
+        if(!value.Filter)seriesEntries=null;
         bool closingSearch = headerLayers.Search && !value.Search;
         Controls.Find("HeaderTools",true).Single().Visible=value.Search||value.Filter;
         headerLayers = value; search.Visible = value.Search; filterPills.Visible = value.Filter; filterSummary.Visible=value.Filter;
@@ -271,7 +323,7 @@ internal sealed partial class MainWindow : Form
         var today = DateOnly.FromDateTime(DateTime.Today);
         if(recurringDate!=today) {recurringCache.Clear();recurringDate=today;}
         RecurringSummary Summary(Account a) {
-            if(!recurringCache.TryGetValue(a.Id,out var summary))recurringCache[a.Id]=summary=RecurringSummary.Calculate(data.Entries,a,Preferences.FinanceFor(a.Id),today,data.RecurringAssignments,data.Rules);
+            if(!recurringCache.TryGetValue(a.Id,out var summary))recurringCache[a.Id]=summary=CalculateRecurring(data.Entries,a,today);
             return summary;
         }
         var perAccount=data.Accounts.Where(a=>unifiedAccounts || a.Id==account?.Id)
@@ -283,16 +335,22 @@ internal sealed partial class MainWindow : Form
                 ? new(summaries.Sum(s=>s.Outstanding!.Value),summaries.Any(s=>s.BankFee.HasValue)?summaries.Sum(s=>s.BankFee??0):null,null,summaries.SelectMany(s=>s.Payments).ToArray())
                 : RecurringSummary.Unknown;
         } else CurrentRecurring=!unifiedAccounts && account!=null?perAccount[account.Id]:RecurringSummary.Unknown;
+        EstimatedAvailable=IsLocked||unifiedAccounts?null:BalancePresentation.AvailableAfterAutomaticSavings(account,data.Entries,CurrentRecurring);
         balance.Text = account == null ? "Kein Konto eingerichtet" : hiddenBalance ? "••••••" : !account.BalanceKnown ? "Saldo noch nicht abgerufen" : UiFormat.Money(account.Balance, account.Currency);
         if (unifiedAccounts) balance.Text = hiddenBalance ? "••••••" : data.Accounts.Count > 0 && data.Accounts.All(a => a.BalanceKnown) && data.Accounts.Select(a => a.Currency).Distinct().Count() == 1 ? UiFormat.Money(data.Accounts.Sum(a => a.Balance), data.Accounts[0].Currency) : "--,--";
         if (IsLocked) balance.Text = NeedsSetup ? "Willkommen" : "Gesperrt";
         balance.ForeColor = BalancePresentation.Create(CurrentBalance, Preferences).Ink;
         var fixedMerchants=perAccount.SelectMany(pair=>pair.Value.Payments.Select(p=>(pair.Key,p.Merchant))).ToHashSet();
-        var entries = BookingFilters.Select(data.Entries,account?.Id,unifiedAccounts,bookingFilters,search.Text,fixedMerchants);
+        var entries = BookingFilters.Select(data.Entries,account?.Id,unifiedAccounts,bookingFilters,search.Text,fixedMerchants,CategoryLabel);
+        if(sidebarCategory is {} category)entries.RemoveAll(e=>e.Category!=category);
+        if(seriesEntries is {} series)entries.RemoveAll(entry=>!series.Contains((entry.AccountId,entry.Id)));
         var currencies=entries.Select(e=>e.Currency).Distinct().ToArray();
         filterResult.Text=$"{entries.Count} Umsätze"+(BalancesHidden||currencies.Length!=1?"":" · "+UiFormat.Money(entries.Sum(e=>e.Amount),currencies[0]));
-        transactionList.Populate(entries, BalancesHidden, showCategories, Preferences.PendingAsPill,Theme);
+        transactionList.Populate(entries, BalancesHidden, showCategories, Preferences.PendingAsPill,Theme,
+            key=>CategorySymbol(key) is {} symbol?symbol+" "+CategoryLabel(key):CategoryLabel(key),CategoryTint);
         if(!Preferences.RemoteMerchantLogos)logoCancellation?.Cancel();else LoadRemoteLogos(entries);
+        transactionSidebar.Visible=sidebarOpen&&!IsLocked;
+        UpdateTransactionSidebar();
         BalanceChanged?.Invoke();
     }
     void Unlock() {
@@ -347,11 +405,12 @@ internal sealed partial class MainWindow : Form
     {
         using var wizard = new BankSetupWindow(new YaxiSettings(false), true);
         if (wizard.ShowDialog(this) != DialogResult.OK) return;
-        if (wizard.DemoRequested) { demo = true; Preferences=new(){Ephemeral=true};data = DemoData.Create(); Populate(); status.Text = "DEMO · Beispieldaten"; return; }
+        if (wizard.DemoRequested) { demo = true; Text="simplebanking · DEMO"; Preferences=new(){Ephemeral=true};data = DemoData.Create(); Populate(); status.Text = "DEMO · Beispieldaten"; return; }
         if (wizard.RestoreRequested) { RestoreInitialBackup(); return; }
         if (wizard.Connection == null || wizard.MasterPassword is not { } masterPassword) return;
         var nextData = new BankData { Yaxi = new YaxiSettings(false) };
         nextData.Connections.Add(wizard.Connection); nextData.Accounts.AddRange(wizard.Accounts);
+        if(wizard.AvailableTanMethods.Count>0)nextData.OfferedTanMethods[wizard.Connection.Id]=wizard.AvailableTanMethods;
         store.Save(nextData, masterPassword);
         data = nextData; password = masterPassword; Populate(); RefreshBank();
     }
@@ -364,7 +423,7 @@ internal sealed partial class MainWindow : Form
         if (bankBusy) { MessageBox.Show(this, "Bitte den laufenden Bankvorgang zuerst abschließen."); return; }
         if (demo) { Hide(); return; }
         foreach(var form in OwnedForms.ToArray()){form.Close();if(!form.IsDisposed&&form is TransactionDetails)form.Dispose();}
-        bankReadAccess.Clear();password = null; data = new(); Populate(); balance.Text = "Gesperrt"; status.Text = "Gesperrt";
+        bankReadAccess.Clear();password = null; data = new(); sidebarCategory=null; Populate(); balance.Text = "Gesperrt"; status.Text = "Gesperrt";
     }
     void Save() { if (!demo && password != null) store.Save(data, password); ScheduleTodo(); }
     void Transfer() => EditTransfer(SelectedAccount is {} account?data.Drafts.LastOrDefault(d=>d.AccountId==account.Id):null);
@@ -377,7 +436,7 @@ internal sealed partial class MainWindow : Form
             var previous=data.Entries[index];
             data.Entries[index] = TodoSync.MergeDetail(previous,changed,detailSnapshot) with {CategoryManual=changed.Category!=entry.Category || changed.CategoryManual};
             try{Save();}catch{data.Entries[index]=previous;throw;}detailSnapshot=changed;RefreshEntries();
-        }, SetMerchantLogo,SaveMerchantRuleFromEntry,()=>demo?"Demo · Erinnerung bleibt lokal.":data.ToDo.Enabled?"Wird mit Microsoft To Do abgeglichen.":"Erinnerung bleibt in simplebanking.");
+        }, SetMerchantLogo,SaveMerchantRuleFromEntry,()=>demo?"Demo · Erinnerung bleibt lokal.":data.ToDo.Enabled?"Wird mit Microsoft To Do abgeglichen.":"Erinnerung bleibt in simplebanking.",CategoryChoices(),AssignRecurringFromDetails);
         detail.ShowDialog(this);
     }
     void Dashboard() => OpenDashboard();
@@ -388,7 +447,7 @@ internal sealed partial class MainWindow : Form
         static string Field(string s) => "\"" + ((s.Length > 0 && "=+-@\t\r".Contains(s[0])) ? "'" + s : s).Replace("\"", "\"\"") + "\"";
         var lines = new List<string> { "Datum;Empfänger;Verwendungszweck;Kategorie;Betrag;Währung;Notiz" };
         lines.AddRange(data.Entries.Where(e => e.AccountId == a.Id).OrderByDescending(e => e.Date).Select(e => string.Join(";", new[] {
-            Field(e.Date.ToString("yyyy-MM-dd")), Field(e.Merchant), Field(e.Purpose), Field(e.Category), e.Amount.ToString(CultureInfo.GetCultureInfo("de-DE")), Field(e.Currency), Field(e.Note) })));
+            Field(e.Date.ToString("yyyy-MM-dd")), Field(e.Merchant), Field(e.Purpose), Field(CategoryLabel(e.Category)), e.Amount.ToString(CultureInfo.GetCultureInfo("de-DE")), Field(e.Currency), Field(e.Note) })));
         File.WriteAllLines(dialog.FileName, lines, new System.Text.UTF8Encoding(true)); status.Text = "CSV exportiert · Die Exportdatei ist unverschlüsselt.";
     }
     void Backup()

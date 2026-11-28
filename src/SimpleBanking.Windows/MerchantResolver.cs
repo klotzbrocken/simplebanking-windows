@@ -12,6 +12,12 @@ internal static class MerchantResolver
         var purchase=Regex.Match(result,@"(?:ihr\s+einkauf\s+bei|purchase\s+at)\s+(.+)$",RegexOptions.IgnoreCase);if(purchase.Success)result=purchase.Groups[1].Value;
         foreach(var marker in new[]{" zahl.system"," debitmastercard"," debitk."," pp."," /pp"}){int index=result.IndexOf(marker,StringComparison.OrdinalIgnoreCase);if(index>=0){result=result[..index].Trim();break;}}
         if(original.Contains("crv*",StringComparison.OrdinalIgnoreCase))result=Regex.Replace(result,@"\s+\d{4,}.*$","");
+        int location=result.IndexOf("//",StringComparison.Ordinal);
+        if(location>0)result=result[..location].Trim();
+        if(!result.StartsWith("1822 direkt",StringComparison.OrdinalIgnoreCase)&&
+            Regex.Match(result,@"^\d{4,}(?:-\d+)?\s+(.+)$") is {Success:true} branch&&branch.Groups[1].Value.Any(char.IsLetter))
+            result=branch.Groups[1].Value;
+        if(Regex.IsMatch(result,@"^(?:mcd|mcdonalds)(?:\s+\d+)?$",RegexOptions.IgnoreCase))return "McDonalds";
         if(result.Replace(".","").Trim().Length==0)return null;
         return string.Join(" ",result.Split(' ',StringSplitOptions.RemoveEmptyEntries).Select(word=>legal.GetValueOrDefault(word.ToUpperInvariant().Replace(".",""))??(word.Any(char.IsDigit)||word!=word.ToUpperInvariant()&&word!=word.ToLowerInvariant()?word:char.ToUpperInvariant(word[0])+word[1..].ToLowerInvariant())));
     }
@@ -25,11 +31,23 @@ internal static class MerchantResolver
     internal static MerchantResolution ResolveDetailed(Entry entry,Account? account=null,IEnumerable<Account>? ownAccounts=null){
         string raw=entry.OriginalMerchant??entry.Merchant;string party=entry.BankCounterpartyName??raw;string lower=party.ToLowerInvariant();var texts=new[]{entry.Purpose,entry.AdditionalInformation};
         string Canonical(string? value)=>RecurringCosts.CanonicalMerchant(Clean(value)??"Unbekannt");
+        var knownAccounts=ownAccounts?.ToArray()??(account==null?[]:new[]{account});
+        if(OwnPartyRegistry.MatchOtherAccount(entry,knownAccounts,party) is {} ownAccount)
+            return new(ownAccount.Name,"own_account",1);
+        if(OwnPartyRegistry.ExternalTransfer(entry,knownAccounts,party) is {} external)return external;
+        if(lower.Trim()=="stripe")
+        {
+            if(Clean(entry.UltimateCounterparty?.Split('/')[0]) is {} ultimate)return new(Canonical(ultimate),"stripe_ultimate",.96);
+            string purpose=entry.Purpose.Trim();
+            if(entry.Amount>0&&purpose.Length is >1 and <=80&&purpose.Any(char.IsLetter)&&!purpose.Any(char.IsDigit))
+                return new(Canonical(purpose),"stripe_purpose",.8);
+            return new("Stripe","stripe_intermediary",.45);
+        }
         if(entry.Amount<0&&(lower.Contains("ga nr")||lower.StartsWith("f0")||texts.Any(t=>t.Contains("geldautomat",StringComparison.OrdinalIgnoreCase)||t.Contains("bargeldausz",StringComparison.OrdinalIgnoreCase))||entry.Amount<0&&entry.AdditionalInformation.Contains("barauszahl",StringComparison.OrdinalIgnoreCase)))return new("Bargeldabhebung","cash_pattern",.98);
         if(entry.Amount<0){foreach(string provider in new[]{"paypal","klarna"})if(lower.Contains(provider)){foreach(string text in texts)if(Extract(text,provider) is {} name)return new(Canonical(name),provider+"_purpose",.95);return new(provider=="paypal"?"PayPal (Intermediaer)":"Klarna (Intermediaer)",provider+"_intermediary",.45);}
             if(processors.Any(lower.Contains)){foreach(string text in texts)if(Extract(text,"card") is {} name)return new(Canonical(name),"card_processor_purpose",.75);return new("Kartenzahlung (Intermediaer)","card_processor_intermediary",.35);}}
         foreach(string text in texts)if(Capture(text,@"ABWA\+[A-Z0-9]+\.([^/\n]{2,80})/") is {} abwa)return new(Canonical(abwa),"abwa_format",.88);
-        bool own=OwnPartyRegistry.Contains(ownAccounts??(account==null?[]:new[]{account}),party,entry.CounterpartyIban);
+        bool own=OwnPartyRegistry.Contains(knownAccounts,party,entry.CounterpartyIban);
         if(!own&&Clean(party) is {} counterparty&&counterparty!="Unbekannt")return new(Canonical(counterparty),entry.Amount<0?"empfaenger":"absender",entry.Amount<0?.9:.75);
         foreach(string text in texts){var card=Capture(text,@"\d{1,2}:\d{2}\s*(.+?)\\")??Capture(text,@"\d{1,2}:\d{2}\s*(.{3,60})$");if(card!=null)return new(Canonical(StripBranch(card)),"kartenzahlung",.8);var generic=Capture(text,@"(?:purchase\s+at|einkauf\s+bei|zahlung\s+an)\s+(.+)$");if(generic!=null)return new(Canonical(generic),"purpose_inferred",.6);}
         return new("Unbekannt","unknown",.1);

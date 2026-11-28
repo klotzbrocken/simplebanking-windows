@@ -20,8 +20,44 @@ internal sealed partial class MainWindow
         return(reference>0?Math.Clamp((double)(account.Balance/reference),0,1):0,false);
     }
     internal IEnumerable<Entry> RulePreviewEntries(bool allAccounts)=>allAccounts?data.Entries:AnalysisSnapshot().Entries;
+    HashSet<(string Account,string Id)>? seriesEntries;
+    internal void ShowSeriesEntries(Subscription item)
+    {
+        if(IsLocked||bankBusy)return;
+        int index=data.Accounts.FindIndex(account=>account.Id==item.AccountId);
+        if(index<0)return;
+        dashboardWindow?.Hide();
+        CloseSidebarDashboard();
+        SelectFlyoutAccount(index);
+        bookingFilters.Clear();
+        sidebarCategory=null;
+        search.Clear();
+        seriesEntries=item.Entries.Select(entry=>(entry.AccountId,entry.Id)).ToHashSet();
+        SetHeaderLayers(new(false,true));
+        RefreshFilterPills();
+        OpenMainWindow();
+        RefreshEntries();
+    }
     internal IReadOnlyList<AssignmentRule> AnalysisRules=>data.Rules;
     internal IReadOnlyDictionary<string,string> AnalysisAssignments=>data.RecurringAssignments;
+    void AssignRecurringFromDetails(Entry entry)
+    {
+        if(!Unlocked||bankBusy||data.Accounts.Find(account=>account.Id==entry.AccountId) is not {} account)return;
+        var summary=CalculateRecurring(data.Entries,account,DateOnly.FromDateTime(DateTime.Today));
+        string key=Subscriptions.ForAccount(data.Entries,account,summary,data.Rules,data.RecurringAssignments)
+            .FirstOrDefault(item=>item.Entries.Any(row=>row.Id==entry.Id))?.Id??RecurringEvidence.Key(entry,RecurringCosts.Merchant(entry));
+        using var dialog=new Form{Text="Abo-Zuordnung",ClientSize=new Size(360,112),
+            StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,
+            MinimizeBox=false,MaximizeBox=false,Padding=new Padding(14)};
+        var picker=new ComboBox{Dock=DockStyle.Top,DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="Abo-Zuordnung"};
+        picker.Items.AddRange(["Abos","Verträge","Verbindlichkeiten","Sparen","Ausschließen"]);
+        picker.SelectedItem=RecurringAssignmentKeys.Find(data.RecurringAssignments,account.Id,key)??"Abos";
+        var confirm=DashboardWindow.ActionButton("Zuordnung speichern",()=>dialog.DialogResult=DialogResult.OK);
+        confirm.Dock=DockStyle.Bottom;dialog.Controls.Add(confirm);dialog.Controls.Add(picker);dialog.AcceptButton=confirm;
+        int epoch=Volatile.Read(ref securityEpoch);
+        if(dialog.ShowDialog(Form.ActiveForm??this)==DialogResult.OK&&Unlocked&&epoch==Volatile.Read(ref securityEpoch)&&picker.SelectedItem is string assignment)
+            SetRecurringAssignment(account.Id+"/"+key,assignment);
+    }
     internal AnalysisSnapshot AnalysisSnapshot(){var list=unifiedAccounts?data.Accounts.ToArray():SelectedAccount is {} a?new[]{a}:Array.Empty<Account>();var ids=list.Select(a=>a.Id).ToHashSet();return new(unifiedAccounts?"Alle Konten":list.FirstOrDefault()?.Name??"Konten",list,data.Entries.Where(e=>ids.Contains(e.AccountId)).ToArray(),CurrentBalance);}
     internal void OpenRuleAssistant(){if(!RequireUnlocked())return;using var assistant=new RuleAssistant(this,AnalysisSnapshot());assistant.ShowDialog(this);}
     internal void ChangeMasterPassword(){
@@ -48,7 +84,7 @@ internal sealed partial class MainWindow
         var scope=data.Entries.Where(e=>accounts==null||accounts.Contains(e.AccountId)).ToArray();var applied=new HashSet<string>();var recurringApplied=new HashSet<string>();
         foreach(var rule in AssignmentRules.Sorted(data.Rules))foreach(var entry in MatchRule(rule,scope)){
             string key=entry.AccountId+"/"+entry.Id;int i=data.Entries.FindIndex(e=>e.AccountId==entry.AccountId&&e.Id==entry.Id);
-            if(rule.Category!=null&&(!preserveManual||!entry.CategoryManual)&&applied.Add(key))data.Entries[i]=data.Entries[i] with{Category=rule.Category};
+            if(rule.Category!=null&&!data.ArchivedCategories.Contains(rule.Category)&&(!preserveManual||!entry.CategoryManual)&&applied.Add(key))data.Entries[i]=data.Entries[i] with{Category=rule.Category};
             if(rule.Recurring!=null){var match=Subscriptions.Detect(scope.Where(e=>e.AccountId==entry.AccountId)).FirstOrDefault(s=>s.Entries.Any(e=>e.Id==entry.Id));if(match!=null&&(!preserveManual||RecurringAssignmentKeys.Find(data.RecurringAssignments,entry.AccountId,match.Id)==null)&&recurringApplied.Add(entry.AccountId+"/"+RecurringAssignmentKeys.Canonical(match.Id)))RecurringAssignmentKeys.Set(data.RecurringAssignments,entry.AccountId,match.Id,rule.Recurring);}
         }
     }

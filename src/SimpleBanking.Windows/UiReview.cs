@@ -114,8 +114,53 @@ internal static class UiReview
         main.Preferences.ShowCategories = true; main.ApplyPreferences(); Capture(main,"transactions-categories");
         main.Show();Application.DoEvents();
         if(main.FormBorderStyle!=FormBorderStyle.FixedSingle||!main.MaximizeBox||main.Controls.Find("WindowTitleBar",true).Length!=0)throw new InvalidOperationException("Native fixed title bar was not restored.");
-        main.ToggleWindowWidth();if(main.ClientSize.Width!=840||main.ClientSize.Height!=688||main.MinimumSize!=main.MaximumSize)throw new InvalidOperationException("Wide preset geometry failed.");
-        Capture(main,"transactions-wide");main.ToggleWindowWidth();if(main.ClientSize.Width!=360)throw new InvalidOperationException("Narrow preset failed.");
+        main.ToggleWindowWidth();
+        var wideFrame=main.Size-main.ClientSize;
+        var area=Screen.FromControl(main).WorkingArea;
+        var wide=WindowPlacement.MainClient(true,main.DeviceDpi,wideFrame,area);
+        if(main.ClientSize!=wide||main.FormBorderStyle!=FormBorderStyle.Sizable)
+            throw new InvalidOperationException($"Resizable wide preset geometry failed: {main.ClientSize}, expected {wide}.");
+        Capture(main,"transactions-wide");
+        main.Show();main.CycleCardView(false);
+        if(main.CardView(false)!=1)throw new InvalidOperationException("Balance card did not switch to monthly totals.");
+        Capture(main,"balance-card-months");
+        main.Show();main.CycleCardView(false);
+        if(main.CardView(false)!=2)throw new InvalidOperationException("Balance card did not switch to the payment timeline.");
+        Capture(main,"balance-card-payment-timeline");
+        main.Show();main.CycleCardView(false);
+        main.Show();main.ToggleTransactionSidebar();Capture(main,"transactions-sidebar");
+        main.Show();
+        Descendants(main).OfType<Button>().Single(button=>button.Text=="Terminüberweisung").PerformClick();
+        var embedded=Descendants(main).OfType<TransferWindow>().Single();
+        if(embedded.TopLevel||!Descendants(embedded).OfType<DateTimePicker>().Single().Checked)
+            throw new InvalidOperationException("Embedded scheduled transfer did not open with a date.");
+        Capture(main,"transactions-sidebar-transfer");
+        main.Show();
+        Descendants(embedded).OfType<Button>().Single(button=>button.Text=="Zur Umsatzliste").PerformClick();
+        if(!embedded.IsDisposed)throw new InvalidOperationException("Closing the embedded transfer left its form alive.");
+        main.Show();
+        bool standingOrdersChecked=false;
+        using(var standingOrdersTimer=new System.Windows.Forms.Timer{Interval=100})
+        {
+            standingOrdersTimer.Tick+=(_,_) =>
+            {
+                if(main.OwnedForms.SingleOrDefault(form=>form.Text.StartsWith("Daueraufträge ·",StringComparison.Ordinal)) is not {} dialog)return;
+                standingOrdersTimer.Stop();
+                var grid=Descendants(dialog).OfType<DataGridView>().Single();
+                var fetch=Descendants(dialog).OfType<Button>().Single(button=>button.Text=="Bei der Bank abrufen");
+                standingOrdersChecked=grid.Rows.Cast<DataGridViewRow>().Any(row=>Equals(row.Cells[0].Value,"Vermietung · Demo"))&&!fetch.Enabled;
+                using var bitmap=new Bitmap(dialog.Width,dialog.Height);
+                dialog.DrawToBitmap(bitmap,new Rectangle(Point.Empty,dialog.Size));
+                bitmap.Save(Path.Combine(folder,"standing-orders-demo.png"));
+                dialog.Close();
+            };
+            standingOrdersTimer.Start();
+            main.OpenStandingOrders();
+        }
+        if(!standingOrdersChecked)throw new InvalidOperationException("The cached demo standing order did not render with live fetch disabled.");
+        main.Show();main.ToggleTransactionSidebar();main.ToggleWindowWidth();
+        if(main.ClientSize!=WindowPlacement.MainClient(false,main.DeviceDpi,main.Size-main.ClientSize,area))
+            throw new InvalidOperationException("Narrow preset failed.");
         main.ClientSize = new Size(360,688); main.Preferences.ShowCategories = categories; main.ApplyPreferences();
         using var rowFixture = new Form { ClientSize = new Size(348,160), Text = "Buchungszustände" };
         var fixtureList = new TransactionList { Dock = DockStyle.Fill }; rowFixture.Controls.Add(fixtureList);
@@ -282,7 +327,7 @@ internal static class UiReview
         }
         if(saved?.ReminderAt!=DateTime.Today.AddDays(2).AddHours(10))throw new InvalidOperationException("Reminder icon did not save selected date.");
         if(!Descendants(details).OfType<Button>().Any(b=>b.AccessibleName=="Händlerlogo ändern")||Descendants(details).Any(c=>c.Text=="Bild auswählen …"))throw new InvalidOperationException("Logo action must live on the amount artwork.");
-        var category = Descendants(details).OfType<ComboBox>().Single(c=>c.Name!="LogoScope"); category.SelectedItem = "Shopping";
+        var category = Descendants(details).OfType<ComboBox>().Single(c=>c.Name!="LogoScope"); category.SelectedValue = "Shopping";
         if (saved?.Category != "Shopping" || saved.Id != original.Id || saved.AccountId != original.AccountId) throw new InvalidOperationException("Detail category save changed the wrong booking.");
         var note = Descendants(details).OfType<TextBox>().Single(c => c.Name=="BookingNote"); note.Text = "Synthetische Prüfnotiz";
         var scroller = details.Controls.OfType<FlowLayoutPanel>().Single(); scroller.ScrollControlIntoView(note.Parent!); Application.DoEvents(); if(!details.FlushNote())throw new InvalidOperationException("Note flush failed.");

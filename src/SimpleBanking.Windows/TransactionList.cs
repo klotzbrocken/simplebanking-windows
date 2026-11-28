@@ -18,6 +18,8 @@ internal sealed class TransactionList : UserControl
     Entry[] source=[];
     bool hidden, categories, pending, rendering;
     ThemePalette theme=ThemePalette.For(new());
+    Func<string,string>? categoryLabel;
+    Func<string,Color>? categoryTint;
     static string Key(Entry entry) => entry.AccountId.Length+":"+entry.AccountId+entry.Id;
     internal int RealizedCount => realized.Count;
     internal int TotalEntries => source.Length;
@@ -44,10 +46,10 @@ internal sealed class TransactionList : UserControl
         rows.TabStop=false;
     }
     internal static string DateTitle(DateOnly date, DateOnly today) => date > today ? date.ToString("dd.MM.yyyy")+" · Zukünftiges Datum" : date == today ? "Heute" : date == today.AddDays(-1) ? "Gestern" : date == today.AddDays(-2) ? "Vorgestern" : date.ToString("dd.MM.yyyy");
-    public void Populate(IEnumerable<Entry> entries,bool hidden,bool categories,bool pendingAsPill=true,ThemePalette? theme=null) {
+    public void Populate(IEnumerable<Entry> entries,bool hidden,bool categories,bool pendingAsPill=true,ThemePalette? theme=null,Func<string,string>? categoryLabel=null,Func<string,Color>? categoryTint=null) {
         var next=entries.OrderByDescending(e=>e.Date).ToArray();
         bool same=source.Select(Key).SequenceEqual(next.Select(Key));int offset=same?ScrollOffset:0;
-        this.hidden=hidden;this.categories=categories;pending=pendingAsPill;this.theme=theme??ThemePalette.For(new());source=next;
+        this.hidden=hidden;this.categories=categories;pending=pendingAsPill;this.theme=theme??ThemePalette.For(new());this.categoryLabel=categoryLabel;this.categoryTint=categoryTint;source=next;
         rendering=true;
         try {
             foreach(var control in realized.Values)control.Dispose();realized.Clear();slots.Clear();
@@ -85,7 +87,7 @@ internal sealed class TransactionList : UserControl
         } finally {rendering=false;}
     }
     BookingRow CreateRow(Entry entry,int index) {
-        var row=new BookingRow(entry,hidden,categories,pending,theme);row.SetSelected(Key(entry)==selectedKey);
+        var row=new BookingRow(entry,hidden,categories,pending,theme,categoryLabel?.Invoke(entry.Category),categoryTint?.Invoke(entry.Category));row.SetSelected(Key(entry)==selectedKey);
         row.Click+=(_,_)=>SelectEntry(entry);row.DoubleClick+=(_,_)=>OpenEntry?.Invoke(entry);
         row.PreviewKeyDown+=(_,e)=>{if(e.KeyCode is Keys.Up or Keys.Down or Keys.Home or Keys.End)e.IsInputKey=true;};
         row.KeyDown+=(_,e)=>{

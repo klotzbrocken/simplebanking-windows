@@ -16,6 +16,7 @@ if ($Native) {
     $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
     if (!$crt) { throw 'Visual-C++-Laufzeit nicht gefunden.' }
     Copy-Item "$($crt.FullName)/*.dll" $lib -Force
+    & "$PSScriptRoot/scripts/build-standing-orders.ps1" -OutputDirectory $lib
 }
 $properties = @()
 if ($YaxiKeysFile) { $properties += "-p:YaxiKeysFile=$((Resolve-Path $YaxiKeysFile).Path)" }

@@ -22,9 +22,9 @@ internal sealed partial class DashboardWindow : Form
         foreach(var (name,index) in new[]{("Übersicht",0),("Abos & Verträge",1),("Kalender",2),("Geld-Alter",3),("Regeln",4),("Fixkosten",5)}) {
             int i=index;var button=ActionButton(name,()=>ShowTab(i));tabs.Controls.Add(button);tabButtons.Add(button);
         }
-        Controls.Add(page);Controls.Add(tabs);owner.BalanceChanged+=Reload;FormClosed+=(_,_)=>owner.BalanceChanged-=Reload;ShowTab(tab);
+        Controls.Add(page);Controls.Add(tabs);owner.BalanceChanged+=Reload;Disposed+=(_,_)=>owner.BalanceChanged-=Reload;ShowTab(tab);
     }
-    void Reload(){if(owner.IsLocked){Close();return;}snapshot=owner.AnalysisSnapshot();ShowTab(active);}
+    void Reload(){if(IsDisposed)return;if(owner.IsLocked){Close();return;}snapshot=owner.AnalysisSnapshot();ShowTab(active);}
     internal void ShowTab(int index) {
         active=index;page.SuspendLayout();foreach(Control c in page.Controls.Cast<Control>().ToArray())c.Dispose();
         foreach(var (b,i) in tabButtons.Select((b,i)=>(b,i)))b.BackColor=i==index?ThemePalette.Blend(ThemeStyling.Current.Accent,ThemeStyling.Current.Surface,.2):ThemeStyling.Current.Panel;
@@ -39,7 +39,8 @@ internal sealed partial class DashboardWindow : Form
     internal static Label Label(string text,float size=13,bool bold=false)=>new(){Text=text,UseMnemonic=false,AutoSize=true,BackColor=Color.Transparent,Font=ThemeStyling.Current.Font(size,bold),Margin=new Padding(0,0,0,10)};
     FlowLayoutPanel Stack(){var s=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true};page.Controls.Add(s);return s;}
     FlowLayoutPanel Header(string title,string subtitle,Control? right=null){var h=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,WrapContents=true,Margin=Padding.Empty};var labels=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Margin=new Padding(0,0,20,12)};labels.Controls.Add(Label(title,20,true));labels.Controls.Add(Label(subtitle,12));h.Controls.Add(labels);if(right!=null)h.Controls.Add(right);return h;}
-    List<Subscription> Candidates()=>snapshot.Accounts.SelectMany(a=>Subscriptions.Detect(snapshot.Entries.Where(e=>e.AccountId==a.Id),a.BankName??a.Name,owner.AnalysisRules,owner.AnalysisAssignments)).ToList();
+    List<Subscription> Candidates()=>snapshot.Accounts.SelectMany(a=>Subscriptions.ForAccount(snapshot.Entries,a,
+        owner.CalculateRecurring(snapshot.Entries,a,DateOnly.FromDateTime(DateTime.Today)),owner.AnalysisRules,owner.AnalysisAssignments)).ToList();
     void Overview(){
         var selector=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=180};selector.Items.AddRange(["Dieser Monat","3 Monate","Max"]);selector.SelectedIndex=period;selector.SelectedIndexChanged+=(_,_)=>{period=selector.SelectedIndex;ShowTab(0);};
         var header=Header("Financial Health","Money Mass Index (MMI) · "+snapshot.Name,selector);
@@ -55,18 +56,23 @@ internal sealed partial class DashboardWindow : Form
             var charges=all.SelectMany(s=>s.Entries).DistinctBy(e=>e.AccountId+"/"+e.Id).ToList();
             foreach(var item in all.Where(s=>s.Cadence!=PaymentFrequency.Irregular)) {
                 int step=item.Cadence==PaymentFrequency.Monthly?1:item.Cadence==PaymentFrequency.Quarterly?3:12;
-                for(int n=step;n<=120;n+=step){var date=item.LastDate.AddMonths(n);if(date>month.AddMonths(1))break;if(date>=DateOnly.FromDateTime(DateTime.Today))charges.Add(new("forecast/"+item.Id+"/"+n,item.Entries[0].AccountId,date,-item.Average,snapshot.Currency,item.Name,"Voraussichtliche Abbuchung","",Pending:true));}
+                for(int n=step;n<=120;n+=step){var date=item.LastDate.AddMonths(n);if(date>month.AddMonths(1))break;if(date>=DateOnly.FromDateTime(DateTime.Today))charges.Add(new("forecast/"+item.Id+"/"+n,item.AccountId,date,-item.Average,snapshot.Currency,item.Name,"Voraussichtliche Abbuchung","",Pending:true));}
             }
             Calendar(charges);
         }
         else if(mode=="Statistik") {
-            var stack=Stack();var stats=new SubscriptionStatistics(RecurringPayments(),snapshot.Currency);stack.Controls.Add(stats);stack.SizeChanged+=(_,_)=>stats.Width=Math.Max(400,stack.ClientSize.Width-SystemInformation.VerticalScrollBarWidth-6);stats.Width=page.ClientSize.Width-60;
+            var stack=Stack();
+            var selected=items.Select(item=>new RecurringPayment(item.Name,item.Id,item.Average,item.Entries.Count,
+                item.Entries.Select(entry=>(entry.Date.Year,entry.Date.Month)).Distinct().Count(),item.Cadence,item.LastDate,item.Category,
+                item.Confidence>=10?1:.5,item.Entries.Select(entry=>entry.Id).ToArray()));
+            var stats=new SubscriptionStatistics(selected,snapshot.Currency);stack.Controls.Add(stats);stack.SizeChanged+=(_,_)=>stats.Width=Math.Max(400,stack.ClientSize.Width-SystemInformation.VerticalScrollBarWidth-6);stats.Width=page.ClientSize.Width-60;
         } else {
             var list=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoScroll=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(0,12,0,0)};
             bool shownPossible=false;
             foreach(var item in items.OrderBy(s=>s.Confidence<10)){
                 if(item.Confidence<10&&!shownPossible){list.Controls.Add(Label("Mögliche "+bucket,12,true));shownPossible=true;}
-                var row=new SubscriptionCard(item,snapshot.Currency,name=>{owner.SetRecurringAssignment(item.Entries[0].AccountId+"/"+item.Id,name);ShowTab(1);},()=>SubscriptionDetails(item));list.Controls.Add(row);
+                var row=new SubscriptionCard(item,snapshot.Currency,name=>{owner.SetRecurringAssignment(item.AccountId+"/"+item.Id,name);ShowTab(1);},
+                    ()=>SubscriptionDetails(item),()=>owner.ShowSeriesEntries(item));list.Controls.Add(row);
             }
             if(items.Count==0)list.Controls.Add(Label("Keine "+bucket+" erkannt.",14));
             void ResizeRows(){foreach(Control c in list.Controls)c.Width=Math.Max(200,list.ClientSize.Width-SystemInformation.VerticalScrollBarWidth-4);}list.SizeChanged+=(_,_)=>ResizeRows();ResizeRows();page.Controls.Add(list);
@@ -115,7 +121,9 @@ internal sealed class MmiView(Mmi metric,string currency) : Control
         if(total>0)for(int i=0;i<3;i++){float sweep=(float)(values[i]/total)*360;if(sweep>0){using var pen=new Pen(colors[i],18);g.DrawArc(pen,16,22,150,150,angle,sweep);}angle+=sweep;}
         void Text(string text,float size,float x,float y,float w,Color color,bool bold=false){using var f=ThemeStyling.Current.Font(size,bold);using var b=new SolidBrush(color==Color.DimGray?theme.Secondary:color==Color.FromArgb(35,40,38)?theme.Ink:theme.IsDark&&theme.IsDefault?ThemePalette.Blend(color,theme.Ink,.35):color);g.DrawString(theme.Text(text),f,b,new RectangleF(x,y,w,110));}
         Text(metric.Rating,16,35,82,135,Color.FromArgb(30,80,55),true);
-        Text($"{metric.Score:N2}  Score\n{metric.SavingsRate:+0%;-0%;0%}  Sparrate\n{(double.IsInfinity(metric.Buffer)?"∞":metric.Buffer.ToString("N1"))} Mon.  Puffer",19,12,195,215,Color.FromArgb(35,80,65),true);
+        string caption=metric.Rating=="Zu wenig Daten"?metric.Rating:
+            $"{metric.Score:N2}  Score\n{metric.SavingsRate:+0%;-0%;0%}  Überschuss\n{metric.Buffer:N1} Mon.  Puffer";
+        Text(caption,19,12,195,215,Color.FromArgb(35,80,65),true);
         Text("Money Mass Index",22,220,28,width-230,Color.FromArgb(35,40,38),true);
         Text("Der MMI verbindet die Reichweite deines Kontostands mit deiner Sparrate.\n\nDie Pufferreichweite trägt den Hauptanteil. Eine positive Sparrate erhöht den Score.",14,220,70,width-245,Color.DimGray);
         string[] labels=["Ausgegeben","Geparkt","Liquide"];for(int i=0;i<3;i++){float x=i*width/3;Text(labels[i],14,x,330,width/3,colors[i],true);Text(UiFormat.Money(i==2?metric.Balance:values[i],currency),24,x,360,width/3,colors[i],true);}

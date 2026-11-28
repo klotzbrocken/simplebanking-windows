@@ -1,12 +1,11 @@
-using System.Drawing.Text;
 namespace SimpleBanking;
 internal sealed class ThemePalette
 {
     readonly Dictionary<string,string> values;
     readonly bool dark;
     Dictionary<string,byte[]>? images;
-    static readonly PrivateFontCollection fonts=LoadFonts();
-    static PrivateFontCollection LoadFonts(){var collection=new PrivateFontCollection();var path=Path.Combine(AppContext.BaseDirectory,"Assets","Fonts","VT323-Regular.ttf");if(File.Exists(path))collection.AddFontFile(path);return collection;}
+    static readonly Lazy<byte[]> BtxFont=new(()=>
+        File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,"Assets","Fonts","VT323-Regular.ttf")));
     internal static readonly Dictionary<string,Dictionary<string,string>> BuiltIns=Directory.GetFiles(Path.Combine(AppContext.BaseDirectory,"Assets","Themes"),"*.cfg").Select(path=>Parse(File.ReadAllText(path))).ToDictionary(v=>v["id"]);
     internal static Dictionary<string,string> Parse(string source){var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);foreach(string line in source.Split('\n')){string clean=line.Trim();if(clean.Length==0||clean.StartsWith('#'))continue;int index=clean.IndexOf('=');if(index>0)result[clean[..index].Trim()]=clean[(index+1)..].Trim();}if(!result.ContainsKey("id")||!result.ContainsKey("name"))throw new InvalidDataException("Theme-ID oder Name fehlt.");return result;}
     ThemePalette(Dictionary<string,string> values,bool dark){this.values=values;this.dark=dark;}
@@ -43,6 +42,6 @@ internal sealed class ThemePalette
     internal Color Positive=>Read(dark?"positiveDark":"positiveLight",values.GetValueOrDefault("positive")??"#4F8A6A");
     internal Color Negative=>Read(dark?"negativeDark":"negativeLight",values.GetValueOrDefault("negative")??"#C65A5A");
     internal Color? Border=>values.ContainsKey("screenBorder")?Read("screenBorder","#e8b200"):null;
-    internal Font Font(float size,bool bold=false){var name=values.GetValueOrDefault(bold?"headingFont":"bodyFont");if(name!=null&&images!=null&&images.TryGetValue(name,out var bytes))return ThemeFonts.Create(bytes,size,bold);if(!string.IsNullOrWhiteSpace(name)&&name!="VT323"){var f=new Font(name,size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);if(f.Name.Equals(name,StringComparison.OrdinalIgnoreCase))return f;f.Dispose();}if(Lofi&&fonts.Families.Length>0)return new Font(fonts.Families[0],size*1.22f,FontStyle.Regular,GraphicsUnit.Pixel);return new Font(Id=="gameboy"?"Consolas":"Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
+    internal Font Font(float size,bool bold=false){var name=values.GetValueOrDefault(bold?"headingFont":"bodyFont");if(name!=null&&images!=null&&images.TryGetValue(name,out var bytes))return ThemeFonts.Create(bytes,size,bold);if(!string.IsNullOrWhiteSpace(name)&&name!="VT323"){var f=new Font(name,size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);if(f.Name.Equals(name,StringComparison.OrdinalIgnoreCase))return f;f.Dispose();}if(Lofi)return ThemeFonts.Create(BtxFont.Value,size*1.22f,false);return new Font(Id=="gameboy"?"Consolas":"Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
     internal static Color Blend(Color ink,Color background,double alpha)=>Color.FromArgb((int)(ink.R*alpha+background.R*(1-alpha)),(int)(ink.G*alpha+background.G*(1-alpha)),(int)(ink.B*alpha+background.B*(1-alpha)));
 }

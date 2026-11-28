@@ -23,7 +23,8 @@ internal sealed class BalanceCard : Control
         SetStyle(ControlStyles.StandardClick|ControlStyles.StandardDoubleClick|ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
         subtitle=new HeaderIcon("subtitle","Anzeige unter dem Kontostand wechseln",()=>{
             int mode=flyout?owner.Preferences.FlyoutSubtitleStyle:owner.Preferences.PanelSubtitleStyle;
-            mode=(mode+1)%(owner.CurrentRecurring.BankFee.HasValue?4:3);
+            do {mode=(mode+1)%5;}
+            while ((mode==3&&!owner.CurrentRecurring.BankFee.HasValue)||(mode==4&&!owner.EstimatedAvailable.HasValue));
             if(flyout)owner.Preferences.FlyoutSubtitleStyle=mode;else owner.Preferences.PanelSubtitleStyle=mode;
             owner.Preferences.Save();RefreshCard();
         });
@@ -48,13 +49,18 @@ internal sealed class BalanceCard : Control
         subtitle.SetBounds((int)(16*scale),(int)(102*scale),(int)(18*scale),(int)(18*scale));
         phone.Visible=owner.Theme.Lofi;phone.SetBounds(Width-(int)(30*scale),(int)(14*scale),(int)(24*scale),(int)(24*scale));
         unlock.Visible=owner.IsLocked;unlock.Text=owner.UnlockActionText;
-        subtitle.Visible=!owner.IsLocked&&!(owner.BalancesHidden||PrivacyHidden)&&!owner.AllAccountsSelected;
+        subtitle.Visible=!owner.IsLocked&&!(owner.BalancesHidden||PrivacyHidden)&&!owner.AllAccountsSelected&&owner.CardView(flyout)==0;
         int mode=flyout?owner.Preferences.FlyoutSubtitleStyle:owner.Preferences.PanelSubtitleStyle;
         subtitle.SetSymbol(mode switch{1=>"metrics",2=>"daily",3=>"bankfees",_=>"subtitle"});
         AccessibleName=owner.IsLocked?"simplebanking gesperrt":"Kontostand";Invalidate();
     }
     protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);surface?.Dispose();surface=null;}
-    protected override void OnMouseClick(MouseEventArgs e){base.OnMouseClick(e);StartRipple(e.Location);}
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        base.OnMouseClick(e);
+        if(e.Button==MouseButtons.Left&&e.X>Width*.53&&!PrivacyHidden&&!owner.BalancesHidden)owner.CycleCardView(flyout);
+        else StartRipple(e.Location);
+    }
     protected override void OnPaint(PaintEventArgs e) {
         if(Width<=0 || Height<=0)return;
         surface??=CreateSurface();
@@ -81,7 +87,13 @@ internal sealed class BalanceCard : Control
         if(logo!=null)g.DrawImage(logo,16,16,20,20);
         else if(theme.Lofi)BtxMosaic.Draw(g,new Rectangle(16,16,20,20),"Sonstiges");else if(theme.BankLogos){using var pen=new Pen(presentation.Detail,1.5f);g.DrawRectangle(pen,17,18,18,14);g.DrawRectangle(pen,28,22,8,6);}
         string name=owner.IsLocked?"simplebanking":aggregate?"Alle Konten":account?.Name??"Kontostand";
-        string time=!aggregate&&account?.BalanceFetchedAt is {} fetched?" · "+fetched.ToLocalTime().Hour+" Uhr":"";
+        if (owner.IsDemo && !name.EndsWith(" · Demo",StringComparison.Ordinal)) name += " · Demo";
+        string time="";
+        if(!aggregate&&account?.BalanceFetchedAt is {} fetched)
+        {
+            var local=fetched.LocalDateTime;
+            time=" · "+local.ToString(local.Date==DateTime.Today?"HH:mm":"dd.MM. HH:mm");
+        }
         using var nameFont=theme.Font(14,true);
         using var detailFont=theme.Font(13);
         using var nameInk=new SolidBrush(theme.Ink);using var detailInk=new SolidBrush(presentation.Detail);
@@ -91,17 +103,23 @@ internal sealed class BalanceCard : Control
         g.DrawString(theme.Text(name),nameFont,nameInk,new RectangleF(44,16,nameWidth,24),format);
         g.DrawString(time,detailFont,detailInk,new RectangleF(44+nameWidth,17,timeWidth,24),format);
         string amount=owner.IsLocked?(owner.NeedsSetup?"Willkommen":"Gesperrt"):(owner.BalancesHidden||PrivacyHidden)?"••••••":owner.CurrentBalance is {} value?UiFormat.Money(value,account?.Currency??"EUR"):"--,-- €";
-        bool ring=(theme.HasRingImage||(theme.AccountRing&&owner.Preferences.MonthRingEnabled))&&!owner.IsLocked&&!(owner.BalancesHidden||PrivacyHidden)&&!aggregate&&account!=null&&!((account.BankName??account.Name).Contains("paypal",StringComparison.OrdinalIgnoreCase));
-        float textWidth=width-32-(ring?84:0);
+        int view=PrivacyHidden||owner.BalancesHidden?0:owner.CardView(flyout);
+        bool ring=view==0&&(theme.HasRingImage||(theme.AccountRing&&owner.Preferences.MonthRingEnabled))&&!owner.IsLocked&&!(owner.BalancesHidden||PrivacyHidden)&&!aggregate&&account!=null&&!((account.BankName??account.Name).Contains("paypal",StringComparison.OrdinalIgnoreCase));
+        float chartWidth=view==0?0:width*.46f;
+        float textWidth=width-32-(ring?84:chartWidth);
         float size=38;
         while(size>23){using var candidate=theme.Font(size,true);if(g.MeasureString(amount,candidate).Width<=textWidth)break;size--;}
         using var amountFont=theme.Font(size,true);using var amountInk=new SolidBrush(presentation.Ink);
         var amountState=g.Save();if(theme.Lofi){g.TranslateTransform(0,70);g.ScaleTransform(1,1.15f);g.TranslateTransform(0,-70);}
         g.DrawString(amount,amountFont,amountInk,new RectangleF(16,44,textWidth,52),format);g.Restore(amountState);
-        if(!(owner.BalancesHidden||PrivacyHidden)) {
+        if(view!=0)BalanceCardViews.Draw(g,new RectangleF(width-chartWidth,38,chartWidth-12,Math.Max(0,Height/scale-42)),owner,view,flyout);
+        if(view==0&&!(owner.BalancesHidden||PrivacyHidden)) {
             int mode=flyout?owner.Preferences.FlyoutSubtitleStyle:owner.Preferences.PanelSubtitleStyle;
-            if(mode==3&&!owner.CurrentRecurring.BankFee.HasValue)mode=0;
-            string text=owner.CurrentRecurring.Subtitle(mode,owner.CurrentBalance,account?.Currency??"EUR",DateOnly.FromDateTime(DateTime.Today),aggregate);
+            if((mode==3&&!owner.CurrentRecurring.BankFee.HasValue)||(mode==4&&!owner.EstimatedAvailable.HasValue))mode=0;
+            string currency=account?.Currency??"EUR";
+            string text=mode==4&&owner.EstimatedAvailable is {} available
+                ? "Verfügbar · "+UiFormat.Money(available,currency)
+                : owner.CurrentRecurring.Subtitle(mode,owner.CurrentBalance,currency,DateOnly.FromDateTime(DateTime.Today),aggregate);
             float left=aggregate?16:40;
             g.DrawString(theme.Text(text),detailFont,detailInk,new RectangleF(left,102,width-left-16-(ring?84:0),24),format);
         }
