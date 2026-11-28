@@ -4,7 +4,7 @@ Native Windows-Version von [simplebanking für macOS](https://github.com/klotzbr
 
 **Quellstand 0.23.0 Beta.** Die Änderungen aus simplebanking 2.4.0 sind im [Windows-Abgleich](docs/MAC-SYNC-2026-11-28.md) dokumentiert.
 
-**[Aktuelle Windows-Beta: Setup.exe herunterladen](https://github.com/klotzbrocken/simplebanking-windows/releases)**
+**[Windows 0.23.0 Beta 1: Setup.exe herunterladen](https://github.com/klotzbrocken/simplebanking-windows/releases/download/v0.23.0-beta.1/simplebanking-Beta-Setup.exe)**
 
 ## Installation
 
