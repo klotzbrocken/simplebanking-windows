@@ -57,6 +57,9 @@ jobs:
       - name: Verify MCP subprocess transport
         shell: pwsh
         run: ./scripts/test-mcp.ps1 -Executable "$PWD/app/simplebanking.exe"
+      - name: Verify packaged installation
+        shell: pwsh
+        run: ./scripts/test-installer.ps1 -Setup "$PWD/simplebanking-Beta-Setup.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: simplebanking-windows-${{ github.run_number }}
@@ -64,3 +67,4 @@ jobs:
             simplebanking-Beta-Setup.exe
             .build/test-results.json
             .build/vault-benchmark.json
+            .build/installed-self-tests.json

@@ -25,6 +25,24 @@ try {
             throw 'Der Dauerauftragsdienst konnte nicht gestartet werden.'
         }
         Copy-Item ./sb_standing_orders.exe $OutputDirectory -Force
+        $notices = Join-Path $OutputDirectory 'StandingOrders-ThirdParty-Notices.txt'
+        $runtime = Invoke-RestMethod "https://raw.githubusercontent.com/oven-sh/bun/bun-v$version/LICENSE.md"
+        $header = @"
+simplebanking Windows standing orders helper
+Bun source and relinking instructions: https://github.com/oven-sh/bun/tree/bun-v$version
+Patched JavaScriptCore/WebKit: https://github.com/oven-sh/webkit
+The application source, pinned dependencies and bundling script are in this release's
+source archive under native/standing-orders and scripts/build-standing-orders.ps1.
+
+$runtime
+"@
+        Set-Content -LiteralPath $notices -Value $header -Encoding utf8
+        Get-ChildItem -LiteralPath node_modules -Recurse -File |
+            Where-Object Name -Match '^(LICEN[CS]E|COPYING|NOTICE)([.-]|$)' |
+            Sort-Object FullName | ForEach-Object {
+                $relative = [IO.Path]::GetRelativePath($stage,$_.FullName)
+                Add-Content -LiteralPath $notices -Encoding utf8 -Value ([Environment]::NewLine + "--- $relative ---" + [Environment]::NewLine + (Get-Content -LiteralPath $_.FullName -Raw))
+            }
     } finally { Pop-Location }
 } finally {
     $resolved = (Resolve-Path -LiteralPath $stage).Path
