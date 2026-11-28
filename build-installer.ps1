@@ -2,7 +2,6 @@ param([string]$AppDirectory = "$PSScriptRoot\app", [string]$OutputFile = "$PSScr
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/scripts/environment.ps1"
 Initialize-Wix
-if (!(Test-Path -LiteralPath $wix)) { throw 'WiX 4.0.6 fehlt. dotnet tool install wix --version 4.0.6 --tool-path work/tools/wix' }
 $app = (Resolve-Path -LiteralPath $AppDirectory).Path
 if (!(Test-Path -LiteralPath (Join-Path $app 'simplebanking.exe'))) { throw 'Zuerst publish.ps1 ausführen.' }
 $intermediate = Join-Path $buildRoot 'installer'
@@ -58,6 +57,6 @@ $desktopComponent = Add-Element $desktop 'Component' @{Id='DesktopShortcut';Guid
 [void](Add-Element $feature 'ComponentRef' @{Id='DesktopShortcut'})
 $source = Join-Path $intermediate 'simplebanking.wxs'
 $document.Save($source)
-& $wix build $source -arch x64 -o $OutputFile -intermediateFolder $intermediate
+& $dotnet $wix build $source -arch x64 -o $OutputFile -intermediateFolder $intermediate
 if ($LASTEXITCODE -ne 0) { throw 'MSI-Erstellung fehlgeschlagen.' }
 Get-Item -LiteralPath $OutputFile | Select-Object FullName,Length
