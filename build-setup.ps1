@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 Initialize-Wix
 $msi = (Resolve-Path -LiteralPath $MsiFile).Path
 $exe = Join-Path (Resolve-Path -LiteralPath $AppDirectory).Path 'simplebanking.exe'
-$version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion.Split('+')[0]
+$version = (Get-Item -LiteralPath $exe -Force).VersionInfo.ProductVersion.Split('+')[0]
 if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Ungültige Programmversion.' }
 $extension = Join-Path $env:USERPROFILE '.wix\extensions\WixToolset.Bal.wixext\4.0.6\wixext4\WixToolset.Bal.wixext.dll'
 if (!(Test-Path -LiteralPath $extension)) {

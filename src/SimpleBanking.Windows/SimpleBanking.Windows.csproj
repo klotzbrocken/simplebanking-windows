@@ -38,5 +38,6 @@
     <EmbeddedResource Include="$(YaxiKeysFile)" LogicalName="SimpleBanking.YaxiKeys.json" Condition="Exists('$(YaxiKeysFile)')" />
     <None Include="..\..\native\lib\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\native\lib\sb_standing_orders.exe" Condition="Exists('..\..\native\lib\sb_standing_orders.exe')" Link="sb_standing_orders.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\native\lib\StandingOrders-ThirdParty-Notices.txt" Condition="Exists('..\..\native\lib\StandingOrders-ThirdParty-Notices.txt')" Link="StandingOrders-ThirdParty-Notices.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
