@@ -6,12 +6,14 @@ using System.Text.RegularExpressions;
 
 namespace SimpleBanking;
 
-public sealed record Account(string Id, string Name, string Iban, string Currency, decimal Balance, string? ConnectionId = null, bool BalanceKnown = true, string? LogoId = null, DateTimeOffset? BalanceFetchedAt = null, string? BankName = null,string? OwnerName=null);
+public sealed record Account(string Id, string Name, string Iban, string Currency, decimal Balance, string? ConnectionId = null, bool BalanceKnown = true, string? LogoId = null, DateTimeOffset? BalanceFetchedAt = null, string? BankName = null,string? OwnerName=null,bool BalanceIsBooked=false,string? GroupId=null,string[]? InstitutionBics=null);
+public sealed record AccountGroup(string Id,string Name,bool Collapsed=false);
 public sealed record Entry(string Id, string AccountId, DateOnly Date, decimal Amount, string Currency,
     string Merchant, string Purpose, string Category, bool Pending = false, bool Read = false, bool Flagged = false, string Note = "",
     DateOnly? ValueDate = null, string CounterpartyIban = "", string CounterpartyBic = "", string AdditionalInformation = "", string PurposeCode = "", string? BankCounterpartyName = null, string EndToEndId = "", bool CategoryManual = false,
     List<BookingAttachment>? Attachments = null, DateTime? ReminderAt = null, bool ReminderDone = false, string? OriginalMerchant = null, byte[]? CustomLogo = null, string? MerchantOverride = null, [property: System.Text.Json.Serialization.JsonIgnore] byte[]? MerchantLogo = null,
-    string BankTransactionCode = "", string? MerchantSource = null, double? MerchantConfidence = null, TodoLink? ToDo = null,string DateSource="bookingDate");
+    string BankTransactionCode = "", string? MerchantSource = null, double? MerchantConfidence = null, TodoLink? ToDo = null,string DateSource="bookingDate",string? BankRecord=null,
+    string MandateId="",string CreditorId="",string? UltimateCounterparty=null);
 public sealed record BookingAttachment(string Id,string Name,byte[] Content);
 public sealed record TransferDraft(string AccountId, string Name, string Iban, decimal Amount, string Purpose, DateOnly? Date = null, string? RoundupId = null,bool InstantOnly=false);
 public sealed class BankData
@@ -23,6 +25,13 @@ public sealed class BankData
     public Dictionary<string,DateOnly> AttentionReadUntil {get;set;} = new();
     public Dictionary<string,byte[]> MerchantLogos {get;set;} = new();
     public List<MerchantUserRule> MerchantRules {get;set;} = [];
+    public Dictionary<string,string> CategoryNames {get;set;} = new();
+    public Dictionary<string,string> CategoryColors {get;set;} = new();
+    public Dictionary<string,string> CategorySymbols {get;set;} = new();
+    public HashSet<string> ArchivedCategories {get;set;} = [];
+    public Dictionary<string,List<TanMethod>> OfferedTanMethods {get;set;} = new();
+    public Dictionary<string,TanMethod> PreferredTanMethods {get;set;} = new();
+    public Dictionary<string,StandingOrdersSnapshot> StandingOrders {get;set;} = new();
     public string? SimpleSendLicense {get;set;}
     public List<PaymentRecord> Payments {get;set;} = [];
     public List<PaymentTemplate> PaymentTemplates {get;set;} = [];
@@ -32,6 +41,7 @@ public sealed class BankData
     public Dictionary<string,string> RecurringAssignments { get; set; } = new();
     public int Version { get; set; } = 1;
     public List<Account> Accounts { get; set; } = [];
+    public List<AccountGroup> AccountGroups { get; set; } = [];
     public List<Entry> Entries { get; set; } = [];
     public List<TransferDraft> Drafts { get; set; } = [];
     public YaxiSettings? Yaxi { get; set; }
@@ -161,16 +171,24 @@ public static class DemoData
     public static BankData Create()
     {
         var d = new BankData();
-        d.Accounts.Add(new("demo-current", "Girokonto · Demo", "DE89370400440532013000", "EUR", 3284.52m, LogoId: "commerz", BankName: "Commerzbank"));
+        d.Accounts.Add(new("demo-current", "Girokonto · Demo", "DE89370400440532013000", "EUR", 3284.52m, LogoId: "commerz", BankName: "Commerzbank",BalanceIsBooked:true));
         d.Accounts.Add(new("demo-savings", "Tagesgeld · Demo", "DE12500105170648489890", "EUR", 12500m, LogoId: "ing", BankName: "ING"));
         var merchants = new[] { ("REWE", "Lebensmittel", -54.29m), ("Deutsche Bahn", "Mobilität", -49m), ("Stadtwerke", "Wohnen", -92m), ("Buchhandlung", "Freizeit", -24.90m), ("Arbeitgeber", "Gehalt", 2850m), ("Vermietung", "Wohnen", -850m) };
-        for (int month = 0; month < 6; month++)
+        var today=DateOnly.FromDateTime(DateTime.Today);
+        var rentDate=new DateOnly(today.Year,today.Month,5);
+        if(rentDate>today)rentDate=rentDate.AddMonths(-1);
+        const string demoRentIban="DE75512108001245126199";
+        for (int month = 0; month < 12; month++)
             for (int i = 0; i < merchants.Length; i++)
             {
-                var m = merchants[i]; var date = DateOnly.FromDateTime(DateTime.Today).AddMonths(-month).AddDays(-i);
-                d.Entries.Add(new($"demo-{month}-{i}", "demo-current", date, m.Item3, "EUR", m.Item1, m.Item2=="Gehalt"?"Gehalt · synthetische Beispielbuchung":"Synthetische Beispielbuchung", m.Item2));
+                var m = merchants[i]; bool rent=m.Item1=="Vermietung";
+                var date=rent?rentDate.AddMonths(-month):today.AddMonths(-month).AddDays(-i);
+                d.Entries.Add(new($"demo-{month}-{i}", "demo-current", date, m.Item3, "EUR", m.Item1, m.Item2=="Gehalt"?"Gehalt · synthetische Beispielbuchung":"Synthetische Beispielbuchung", m.Item2,
+                    CounterpartyIban:rent?demoRentIban:""));
             }
-        var today=DateOnly.FromDateTime(DateTime.Today);
+        d.StandingOrders["demo-current"]=new(DateTimeOffset.Now,
+            [new("Vermietung · Demo",850m,"EUR",rentDate.AddMonths(-12),null,null,1,[],rentDate.Day,
+                "Synthetischer Dauerauftrag","Following",demoRentIban)]);
         for(int month=0;month<12;month++){
             var anchor=new DateOnly(today.Year,today.Month,1).AddMonths(-month);
             foreach(var service in new[]{("Netflix",13.99m,"Abos & Digital",5),("Spotify",10.99m,"Abos & Digital",8),("Allianz",72.30m,"Versicherungen",12),("Telekom",39.95m,"Abos & Digital",15)}){

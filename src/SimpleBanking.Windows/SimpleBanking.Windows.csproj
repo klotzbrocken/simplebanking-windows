@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>simplebanking</AssemblyName>
-    <Version>0.22.0</Version>
+    <Version>0.23.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <YaxiKeysFile Condition="'$(YaxiKeysFile)' == ''">$(MSBuildThisFileDirectory)..\..\secrets\yaxi-keys.json</YaxiKeysFile>
   </PropertyGroup>
@@ -37,5 +37,6 @@
     <EmbeddedResource Include="Assets\merchant-aliases.json" LogicalName="SimpleBanking.MerchantAliases.json" />
     <EmbeddedResource Include="$(YaxiKeysFile)" LogicalName="SimpleBanking.YaxiKeys.json" Condition="Exists('$(YaxiKeysFile)')" />
     <None Include="..\..\native\lib\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\native\lib\sb_standing_orders.exe" Condition="Exists('..\..\native\lib\sb_standing_orders.exe')" Link="sb_standing_orders.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

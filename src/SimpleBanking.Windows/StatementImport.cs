@@ -69,23 +69,32 @@ internal static class StatementImport
         }return Identify(result);
     }
     internal static string Fingerprint(Entry e)=>e.AccountId+"|"+e.Date.ToString("yyyy-MM-dd")+"|"+e.Amount.ToString(CultureInfo.InvariantCulture)+"|"+e.Currency+"|"+e.Merchant.Trim()+"|"+e.Purpose.Trim();
-    static List<Entry> Identify(List<Entry> entries){var counts=new Dictionary<string,int>();return entries.Select(e=>{string key=e.EndToEndId.Length>0?e.AccountId+"|"+e.EndToEndId:Fingerprint(e);int occurrence=counts.GetValueOrDefault(key)+1;counts[key]=occurrence;return e with{Id="import/"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))+"/"+occurrence};}).ToList();}
+    internal static List<Entry> Identify(List<Entry> entries){var counts=new Dictionary<string,int>();return entries.Select(e=>{string key=e.EndToEndId.Length>0?e.AccountId+"|"+e.EndToEndId:Fingerprint(e);int occurrence=counts.GetValueOrDefault(key)+1;counts[key]=occurrence;return e with{Id="import/"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))+"/"+occurrence};}).ToList();}
     internal static List<Entry> NewEntries(IEnumerable<Entry> existing,IEnumerable<Entry> incoming){var old=existing.ToArray();var ids=old.Select(e=>e.AccountId+"/"+e.Id).ToHashSet();var counts=old.GroupBy(Fingerprint).ToDictionary(g=>g.Key,g=>g.Count());var seen=new Dictionary<string,int>();var result=new List<Entry>();foreach(var e in incoming){string key=Fingerprint(e);int n=seen.GetValueOrDefault(key)+1;seen[key]=n;if(ids.Contains(e.AccountId+"/"+e.Id)||n<=counts.GetValueOrDefault(key))continue;result.Add(e);}return result;}
 }
 internal sealed partial class MainWindow
 {
     async void ImportStatements(){
         if(!RequireUnlocked()||SelectedAccount is not {} account)return;
-        using var dialog=new OpenFileDialog{Filter="Kontoauszüge|*.xml;*.ofx;*.qfx|CAMT 053|*.xml|OFX / QFX|*.ofx;*.qfx",Multiselect=false};if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+        using var dialog=new OpenFileDialog{Filter="Kontoauszüge|*.xml;*.ofx;*.qfx;*.csv|CAMT 053|*.xml|OFX / QFX|*.ofx;*.qfx|Bank-CSV|*.csv",Multiselect=false};if(dialog.ShowDialog(this)!=DialogResult.OK)return;
         try{
-            string text=File.ReadAllText(dialog.FileName);var parsed=StatementImport.Parse(text,account,Path.GetExtension(dialog.FileName).ToLowerInvariant() is ".ofx" or ".qfx");var additions=StatementImport.NewEntries(data.Entries,parsed);
+            string extension=Path.GetExtension(dialog.FileName).ToLowerInvariant();
+            string text=extension==".csv"?BankCsvImport.Read(dialog.FileName):File.ReadAllText(dialog.FileName);
+            bool verifiedAccount=true;
+            var parsed=extension==".csv"?BankCsvImport.Parse(text,account,out verifiedAccount):StatementImport.Parse(text,account,extension is ".ofx" or ".qfx");
+            var additions=StatementImport.NewEntries(data.Entries,parsed);
             using var preview=new Form{Text="Umsätze importieren · "+account.Name,ClientSize=new Size(700,460),StartPosition=FormStartPosition.CenterParent,Font=Font};var grid=DashboardWindow.Table(["Datum","Händler","Betrag","Zweck"]);foreach(var e in additions)grid.Rows.Add(e.Date.ToString("dd.MM.yyyy"),e.Merchant,UiFormat.Money(e.Amount,e.Currency),e.Purpose);preview.Controls.Add(grid);
             var apply=DashboardWindow.ActionButton(additions.Count+" Umsätze importieren",()=>preview.DialogResult=DialogResult.OK);apply.Dock=DockStyle.Bottom;preview.Controls.Add(apply);
-            if(preview.ShowDialog(this)!=DialogResult.OK)return;
+            if(!verifiedAccount)preview.Controls.Add(new Label{Dock=DockStyle.Top,Height=32,
+                Text="Die Datei enthält keine prüfbare Kontokennung. Vergleiche die Buchungen mit "+account.Name+"."});
+            int epoch=Volatile.Read(ref securityEpoch);
+            if(preview.ShowDialog(this)!=DialogResult.OK||!Unlocked||bankBusy||
+                epoch!=Volatile.Read(ref securityEpoch)||!data.Accounts.Any(a=>a.Id==account.Id))return;
+            additions=StatementImport.NewEntries(data.Entries,parsed);
             var previous=data.Entries.ToList();var previousAssignments=new Dictionary<string,string>(data.RecurringAssignments);
             try{data.Entries.AddRange(additions);ApplyAnalysisRules(new HashSet<string>{account.Id},true);Save();}catch{data.Entries=previous;data.RecurringAssignments=previousAssignments;throw;}
             Populate();status.Text=$"{additions.Count} importiert · {parsed.Count-additions.Count} bereits vorhanden";
             await AutomaticallyCategorize(account.Id,additions.Select(e=>e.Id).ToHashSet());
-        }catch(Exception e) when(e is IOException or XmlException or FormatException or InvalidDataException){MessageBox.Show(this,e.Message,"Import nicht abgeschlossen");}
+        }catch(Exception e) when(e is IOException or XmlException or FormatException or InvalidDataException or Microsoft.VisualBasic.FileIO.MalformedLineException){MessageBox.Show(this,e.Message,"Import nicht abgeschlossen");}
     }
 }

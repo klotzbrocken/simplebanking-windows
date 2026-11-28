@@ -2,9 +2,9 @@
 
 Native Windows-Version von [simplebanking für macOS](https://github.com/klotzbrocken/simplebanking), von Maik Klotz. Kontostand im Systray-Flyout, Umsatzliste und Money Mood, Bankanbindung über YAXI.
 
-**Quellstand: 0.22.0 Beta.** Aktuelle Änderungen: [Buchungserhalt, Windows Hello, aktueller Mac-Abgleich und MCP-Einrichtung](docs/NOVEMBER-2026.md). Neu: [Verwaltung mehrerer eigener Themes](docs/THEME-LIBRARY.md). Neu: [Microsoft-To-Do-Anbindung und einmalige Registrierung](docs/MICROSOFT-TODO.md). Neu: [Desktop-Stabilität und große Tresore](docs/DESKTOP-STABILITY.md). Neu: [Prio 2 – Updater, Scanner, CAMT, KI und MCP](docs/P2-IMPLEMENTATION.md). Außerdem: [Prio-1-Umsetzung für Themes, Händlerregeln und Auswertungen](docs/P1-IMPLEMENTATION.md). Änderungen gegenüber der ersten Beta: [Mac-Abgleich Oktober 2026](docs/MAC-SYNC-2026-10.md). Die vollständige Funktionsparität zur Mac-Version ist noch nicht erreicht. Echte Bankabläufe und Windows Hello müssen auf den jeweiligen Geräten und mit den jeweiligen Banken abgenommen werden. Details: [Funktionsstand](docs/PARITY.md).
+**Quellstand 0.23.0 Beta.** Die Änderungen aus simplebanking 2.4.0 sind im [Windows-Abgleich](docs/MAC-SYNC-2026-11-28.md) dokumentiert.
 
-**[Aktuelle Windows-Beta: Setup.exe herunterladen](https://github.com/klotzbrocken/simplebanking-windows/releases/download/v0.22.0-beta.1/simplebanking-Beta-Setup.exe)**
+**[Aktuelle Windows-Beta: Setup.exe herunterladen](https://github.com/klotzbrocken/simplebanking-windows/releases)**
 
 ## Installation
 

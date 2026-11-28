@@ -80,5 +80,12 @@ internal sealed class UpdateWindow : Form
 }
 internal sealed partial class MainWindow
 {
+    internal AppUpdate? AvailableUpdate {get;private set;}
+    internal void SetAvailableUpdate(AppUpdate? update)
+    {
+        if(IsDisposed)return;
+        AvailableUpdate=update;
+        BalanceChanged?.Invoke();
+    }
     internal void OpenUpdater(){using var window=new UpdateWindow(demo,()=>!bankBusy);window.ShowDialog(this);}
 }

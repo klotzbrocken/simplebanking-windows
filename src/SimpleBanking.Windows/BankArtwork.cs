@@ -5,6 +5,18 @@ internal static class BankArtwork
 {
     sealed record Brand(string Id, string[] Keywords, string Asset);
     static readonly Brand[] Brands = Load();
+    internal static string? InstitutionName(string iban)
+    {
+        if(!iban.StartsWith("DE",StringComparison.Ordinal)||iban.Length<12)return null;
+        var asset=Resolve(new Account("","",iban,"EUR",0));
+        return asset switch
+        {
+            "deutsche"=>"Deutsche Bank","commerz"=>"Commerzbank","ing"=>"ING","dkb"=>"DKB",
+            "n26"=>"N26","c24"=>"C24 Bank","post"=>"Postbank","targo"=>"Targobank",
+            "comdirect"=>"comdirect","noris"=>"norisbank","revolut"=>"Revolut","sparkasse"=>"Sparkasse",
+            "volk"=>"Volksbank",_=>null
+        };
+    }
     static Brand[] Load() { using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("SimpleBanking.BankBrands.json"); return stream == null ? [] : JsonSerializer.Deserialize<Brand[]>(stream) ?? []; }
     static string? Asset(string? id) {
         if (string.IsNullOrWhiteSpace(id) || id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || id.Contains('/') || id.Contains('\\') || id.Contains("..")) return null;

@@ -5,6 +5,18 @@ internal sealed class TransferWindow : Form
     public TransferDraft? Draft {get;private set;}
     public bool SendRequested {get;private set;}
     public bool SaveTemplate {get;private set;}
+    internal event Action? EmbeddedCompleted;
+    internal void AddEmbeddedNavigation(Action close,Action detach)
+    {
+        var navigation=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true};
+        navigation.Controls.Add(DashboardWindow.ActionButton("Zur Umsatzliste",close));
+        navigation.Controls.Add(DashboardWindow.ActionButton("In eigenem Fenster öffnen",()=>
+        {
+            navigation.Dispose();
+            detach();
+        }));
+        Controls.Add(navigation);
+    }
     public TransferWindow(Account account,TransferDraft? initial,bool demo=false){
         Text=demo?"simplesend · DEMO":"simplesend · Geld senden";ClientSize=new Size(480,590);MinimumSize=new Size(496,560);StartPosition=FormStartPosition.CenterParent;Font=new Font("Segoe UI",13,GraphicsUnit.Pixel);BackColor=Color.FromArgb(248,250,249);AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);Icon=AppArtwork.CreateTrayIcon();Disposed+=(_,_)=>Icon?.Dispose();
         var body=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(22,14,0,14)};Controls.Add(body);
@@ -25,7 +37,7 @@ internal sealed class TransferWindow : Form
         scan.Click+=async(_,_)=>{using var file=new OpenFileDialog{Filter="Rechnung oder QR-Code|*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp;*.gif"};if(file.ShowDialog(this)==DialogResult.OK)await Scan(file.FileName);};AllowDrop=true;DragEnter+=(_,e)=>e.Effect=e.Data?.GetDataPresent(DataFormats.FileDrop)==true?DragDropEffects.Copy:DragDropEffects.None;DragDrop+=async(_,e)=>{if(e.Data?.GetData(DataFormats.FileDrop) is string[] paths&&paths.Length>0)await Scan(paths[0]);};
         body.Controls.Add(DashboardWindow.Label(demo?"DEMO: Keine Zahlung und keine Verbindung zur Bank.":"Rechnung (PDF oder Bild) hier ablegen",11));
         var footer=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=88,Padding=new Padding(14,10,10,6),BackColor=Color.White};Controls.Add(footer);
-        void Finish(bool send,bool template){var draft=new TransferDraft(account.Id,name.Text.Trim(),BankingRules.NormalizeIban(iban.Text),amount.Value,purpose.Text.Trim(),date.Checked?DateOnly.FromDateTime(date.Value):null,initial?.RoundupId,instant.Checked&&!date.Checked);string? error=BankingRules.Validate(draft);if(error!=null){MessageBox.Show(this,error);return;}Draft=draft;SendRequested=send;SaveTemplate=template;DialogResult=DialogResult.OK;}
+        void Finish(bool send,bool template){var draft=new TransferDraft(account.Id,name.Text.Trim(),BankingRules.NormalizeIban(iban.Text),amount.Value,purpose.Text.Trim(),date.Checked?DateOnly.FromDateTime(date.Value):null,initial?.RoundupId,instant.Checked&&!date.Checked);string? error=BankingRules.Validate(draft);if(error!=null){MessageBox.Show(this,error);return;}Draft=draft;SendRequested=send;SaveTemplate=template;if(EmbeddedCompleted is {} completed)completed();else DialogResult=DialogResult.OK;}
         footer.Controls.Add(DashboardWindow.ActionButton("Entwurf speichern",()=>Finish(false,false)));footer.Controls.Add(DashboardWindow.ActionButton("Als Vorlage speichern",()=>Finish(false,true)));var send=DashboardWindow.ActionButton(demo?"Demo-Versand prüfen":"Überweisung prüfen",()=>Finish(true,false));footer.Controls.Add(send);
         void Update(){instant.Enabled=!date.Checked;if(date.Checked)instant.Checked=false;bool named=name.Text.Trim().Length>=2,valid=BankingRules.ValidIban(iban.Text);iban.Enabled=named;amountCard.Enabled=named&&valid&&initial?.RoundupId==null;ibanState.Text=iban.Text.Length==0?"":valid?"IBAN gültig":"IBAN noch unvollständig oder ungültig";ibanState.ForeColor=valid?Color.FromArgb(79,138,106):Color.FromArgb(198,90,90);var mood=BalancePresentation.Create(account.BalanceKnown?account.Balance-amount.Value:null,new());amount.ForeColor=mood.Ink;balance.Text=account.BalanceKnown?UiFormat.Money(account.Balance,"EUR")+" verfügbar  →  "+UiFormat.Money(account.Balance-amount.Value,"EUR"):"Kontostand nicht verfügbar";send.Enabled=named&&valid&&amount.Value>0;timing.Text=date.Checked?"Ausführung am "+date.Value.ToString("dd.MM.yyyy"):instant.Checked?"Bricht ab, wenn die Bank Echtzeit nicht unterstützt.":"Sofort · Echtzeit mit möglichem SEPA-Fallback";}
         name.TextChanged+=(_,_)=>Update();iban.TextChanged+=(_,_)=>Update();amount.ValueChanged+=(_,_)=>Update();date.ValueChanged+=(_,_)=>Update();instant.CheckedChanged+=(_,_)=>{timing.Text=instant.Checked?"Bricht ab, wenn die Bank Echtzeit nicht unterstützt.":date.Checked?"Ausführung am "+date.Value.ToString("dd.MM.yyyy"):"Sofort · Echtzeit mit möglichem SEPA-Fallback";};Update();

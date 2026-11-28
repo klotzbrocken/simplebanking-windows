@@ -1,6 +1,7 @@
 **/bin/
 **/obj/
 .build/
+native/standing-orders/node_modules/
 app/
 app-*/
 native/lib/

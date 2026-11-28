@@ -3,6 +3,29 @@ namespace SimpleBanking;
 // Direct port of BalanceSignal.classify and BalanceWash.colors (light appearance).
 internal sealed record BalancePresentation(int Level, Color Top, Color Bottom, Color Ink, Color Detail, string Status, string Emoji)
 {
+    internal static decimal? AvailableAfterPendingDebits(Account? account, IEnumerable<Entry> entries)
+    {
+        if (account is not { BalanceKnown:true, BalanceIsBooked:true }) return null;
+        decimal debits = entries.Where(e => e.AccountId == account.Id && e.Currency == account.Currency &&
+            e.Pending && e.Amount < 0).Sum(e => e.Amount);
+        return debits < 0 ? account.Balance + debits : null;
+    }
+    internal static decimal? AvailableAfterAutomaticSavings(Account? account,IEnumerable<Entry> entries,RecurringSummary summary)
+    {
+        var bookedAvailable=AvailableAfterPendingDebits(account,entries);
+        if(account is not {BalanceKnown:true}||summary.CycleStart is not {} start||summary.CycleEnd is not {} end)return bookedAvailable;
+        var pending=entries.Where(entry=>entry.AccountId==account.Id&&entry.Currency==account.Currency&&entry.Pending&&entry.Amount<0)
+            .Select(entry=>(Name:RecurringCosts.Merchant(entry),Amount:-entry.Amount)).ToList();
+        decimal savings=0;
+        foreach(var payment in RecurringCosts.OutstandingPayments(summary.Payments.Where(payment=>payment.Category=="savings"),
+            start,end,includeSavings:true))
+        {
+            int duplicate=pending.FindIndex(entry=>entry.Name==payment.Merchant&&entry.Amount==payment.AverageAmount);
+            if(duplicate>=0)pending.RemoveAt(duplicate);
+            else savings+=payment.AverageAmount;
+        }
+        return savings>0?(bookedAvailable??account.Balance)-savings:bookedAvailable;
+    }
     internal static BalancePresentation Create(decimal? value, AppPreferences preferences)
     {
         int low = Math.Max(0, preferences.Low);

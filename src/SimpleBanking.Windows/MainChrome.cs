@@ -10,17 +10,44 @@ internal sealed partial class MainWindow
         var area=Screen.FromControl(this).WorkingArea;
         var frame=new Size(Width-ClientSize.Width,Height-ClientSize.Height);
         MinimumSize=MaximumSize=Size.Empty;
-        ClientSize=WindowPlacement.MainClient(wideWindow,DeviceDpi,frame,area);
-        MinimumSize=MaximumSize=Size;
+        var target=WindowPlacement.MainClient(wideWindow,DeviceDpi,frame,area);
+        if(wideWindow&&sidebarOpen)target.Width=Math.Min(area.Width-frame.Width,target.Width+transactionSidebar.Width);
+        var minimum=target;
+        double scale=DeviceDpi/96d;
+        if(wideWindow)
+        {
+            int sidebarWidth=sidebarOpen?transactionSidebar.Width:0;
+            target.Width=Math.Clamp((int)(Preferences.WideWindowWidth*scale)+sidebarWidth,minimum.Width,Math.Max(minimum.Width,area.Width-frame.Width));
+            target.Height=Math.Clamp((int)(Preferences.WideWindowHeight*scale),minimum.Height,Math.Max(minimum.Height,area.Height-frame.Height));
+        }
+        ClientSize=target;
+        MinimumSize=minimum+frame;
+        MaximumSize=wideWindow?area.Size:Size;
         Location=WindowPlacement.Clamp(Bounds,area);
     }
     protected override void OnShown(EventArgs e){base.OnShown(e);FitWindowToDisplay();}
+    protected override void OnResizeEnd(EventArgs e)
+    {
+        base.OnResizeEnd(e);
+        if (!wideWindow || WindowState!=FormWindowState.Normal) return;
+        double scale=DeviceDpi/96d;
+        Preferences.WideWindowWidth=(int)Math.Round((ClientSize.Width-(sidebarOpen?transactionSidebar.Width:0))/scale);
+        Preferences.WideWindowHeight=(int)Math.Round(ClientSize.Height/scale);
+        Preferences.Save();
+    }
+    protected override bool ProcessCmdKey(ref Message msg,Keys keyData)
+    {
+        if(keyData==(Keys.Control|Keys.Alt|Keys.S)){ToggleTransactionSidebar();return true;}
+        return base.ProcessCmdKey(ref msg,keyData);
+    }
     protected override void OnDpiChanged(DpiChangedEventArgs e){
         MinimumSize=MaximumSize=Size.Empty;base.OnDpiChanged(e);
         if(IsHandleCreated)BeginInvoke(new Action(()=>{if(!IsDisposed){FitWindowToDisplay();ApplyPreferences();}}));
     }
     internal void ToggleWindowWidth(){
         wideWindow=!wideWindow;
+        if(!wideWindow){sidebarOpen=false;sidebarCategory=null;CloseSidebarDashboard();}
+        FormBorderStyle=wideWindow?FormBorderStyle.Sizable:FormBorderStyle.FixedSingle;
         int center=Left+Width/2;
         FitWindowToDisplay();
         var area=Screen.FromControl(this).WorkingArea;Left=Math.Max(area.Left,Math.Min(center-Width/2,area.Right-Width));

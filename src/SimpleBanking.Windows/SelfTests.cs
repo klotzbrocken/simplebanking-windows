@@ -45,6 +45,171 @@ internal static class SelfTests
         }
         static void Check(bool condition) { if (!condition) throw new Exception("Assertion failed"); }
         NovemberRegressionTests.Register(Test);MacUpdateTests.Register(Test);PriorityOneTests.Register(Test);
+        Test("Recurring series ignore one-off purchases and extend only a confirmed price change",()=>
+        {
+            Entry Row(int month,int day,decimal amount)=>new($"{month}/{day}/{amount}", "a",new(2026,month,day),-amount,"EUR","Anbieter","","");
+            var items=new[]{Row(3,10,10),Row(4,10,10),Row(5,10,10),Row(5,16,3),Row(6,10,7),Row(7,10,7),Row(7,18,2),Row(8,10,6)};
+            var series=RecurringEvidence.Series(items,_=>"Anbieter").Single().Rows;
+            Check(series.Select(entry=>-entry.Amount).SequenceEqual([10m,10m,10m,7m,7m]));
+            Check(RecurringEvidence.CurrentPrice(series)==7m);
+            Check(RecurringEvidence.Monthly([29,30,63,32,92]));
+            Check(!RecurringEvidence.Monthly([91,92,91]));
+            Check(!RecurringEvidence.Ended(new(2026,1,1),PaymentFrequency.Monthly,new(2026,3,4))&&
+                RecurringEvidence.Ended(new(2026,1,1),PaymentFrequency.Monthly,new(2026,3,5)));
+        });
+        Test("Own accounts distinguish learned BIC, external savings, credit card and direct debit",()=>
+        {
+            var source=new Account("a","Giro","DE89370400440532013000","EUR",0,OwnerName:"Anna Beispiel");
+            var other=new Account("b","Tagesgeld","DE12500105170648489890","EUR",0,OwnerName:"Anna Beispiel");
+            var payload=JsonNode.Parse("""[{"amount":{"amount":"-10,99"},"debtor":{"iban":"DE12500105170648489890","bic":"INGDDEFFXXX","name":"Anna Beispiel"}}]""")!.AsArray();
+            other=OwnPartyRegistry.Learn(other,payload);
+            var input=new Entry("x","a",new(2026,11,25),10,"EUR","Anna Beispiel","Übertrag","",CounterpartyBic:"INGDDEFF001",BankCounterpartyName:"Anna Beispiel");
+            Check(MerchantResolver.ResolveDetailed(input,source,[source,other]).Name=="Tagesgeld");
+            Check(OwnPartyRegistry.MatchOtherAccount(input,[source,other,other with{Id="c"}],"Anna Beispiel")==null);
+            var unknown=input with{Amount=-10,CounterpartyIban="NO0012345675724",CounterpartyBic="NORWNOK1",Purpose="Übertrag"};
+            Check(MerchantResolver.ResolveDetailed(unknown,source,[source,other]) is {Name:"Bank Norwegian",Source:"own_external_expense"});
+            Check(MerchantResolver.ResolveDetailed(unknown with{Purpose="Sparrate BISON"},source,[source,other]).Source=="own_external");
+            Check(MerchantResolver.ResolveDetailed(unknown with{Purpose="Sparrate BISON",CounterpartyIban="",CounterpartyBic=""},source,[source,other]).Name=="BISON");
+            Check(MerchantResolver.ResolveDetailed(unknown with{Purpose="Kreditkarte ausgleichen"},source,[source,other]).Source=="own_external_expense");
+            Check(!MerchantResolver.ResolveDetailed(unknown with{PurposeCode="DBIT"},source,[source,other]).Source.StartsWith("own_",StringComparison.Ordinal));
+        });
+        Test("Mandate aliases keep older entries and avoid joining payment processor contracts",()=>
+        {
+            Entry Row(int month,string merchant,string mandate,string? bank=null)=>new(month.ToString(),"a",new(2026,month,5),
+                -30,"EUR",merchant,"","",BankCounterpartyName:bank,MandateId:mandate,CreditorId:"DE12ABC");
+            var series=RecurringEvidence.Series([
+                Row(4,"Künstlersozialkasse",""),
+                Row(5,"Künstlersozialkasse","A-7"),
+                Row(6,"Kuenstlersozialkasse Zahlung","A7")
+            ],entry=>RecurringEvidence.Key(entry,entry.Merchant)).Single();
+            Check(series.Rows.Length==3);
+            var separated=RecurringEvidence.Series([
+                Row(4,"Dienst A","A7","PayPal"),
+                Row(5,"Dienst B","A7","PayPal")
+            ],entry=>RecurringEvidence.Key(entry,entry.Merchant)).Count();
+            Check(separated==2);
+        });
+        Test("Bank CSV preserves quoted purpose and rejects a different account",()=>
+        {
+            var account=new Account("csv","Giro","DE89370400440532013000","EUR",0);
+            string csv="Auftragskonto;Buchungstag;Valutadatum;Beguenstigter/Zahlungspflichtiger;Verwendungszweck;Betrag;Waehrung\n"+
+                account.Iban+";28.11.2026;27.11.2026;Händler;\"Rechnung; Referenz\";-1.234,56;EUR";
+            var row=BankCsvImport.Parse(csv,account,out bool verified).Single();
+            Check(verified&&row.Amount==-1234.56m&&row.ValueDate==new DateOnly(2026,11,27)&&row.Purpose=="Rechnung; Referenz");
+            try {BankCsvImport.Parse(csv,account with{Iban="DE12500105170648489890"});throw new Exception("Foreign CSV accepted");}
+            catch(InvalidDataException){}
+        });
+        Test("Moving an account keeps its ID and inserts before the selected account",()=>
+        {
+            var a=new Account("a","A","","EUR",0);
+            var b=a with{Id="b",GroupId="g"};
+            var c=a with{Id="c"};
+            var moved=SidebarAccountGroups.Move([a,b,c],"c","g","b");
+            Check(moved.Select(account=>account.Id).SequenceEqual(["a","c","b"])&&moved[1].GroupId=="g");
+        });
+        Test("BankFlow presents both browser redirects for one service ticket",()=>
+        {
+            const string ticket="e30.eyJkYXRhIjp7ImlkIjoiYiJ9fQ.sig";
+            const string jwt="e30.eyJkYXRhIjp7InRpY2tldElkIjoiYiJ9fQ.sig";
+            var contexts=new List<int>();
+            var calls=new Queue<JsonObject>([
+                new(){["kind"]="redirect",["url"]="https://bank.example/one",["context"]=new JsonArray(1)},
+                new(){["kind"]="redirect",["url"]="https://bank.example/two",["context"]=new JsonArray(2)},
+                new(){["kind"]="result",["jwt"]=jwt}
+            ]);
+            var flow=new BankFlow((request,_)=>Task.FromResult(calls.Dequeue()));
+            flow.RunAsync(new(){["ticket"]=ticket},"Accounts",response=>
+            {
+                contexts.Add(response["context"]![0]!.GetValue<int>());
+                return Task.FromResult(new BankReply(false));
+            },CancellationToken.None).GetAwaiter().GetResult();
+            Check(contexts.SequenceEqual([1,2])&&calls.Count==0);
+        });
+        Test("Health score counts savings once and recurring mandates normalize separators",()=>
+        {
+            Check(new Mmi(2000,1500,200,1000,2).SavingsRate==.25);
+            var sample=new Entry("a","a",new(2026,10,1),-25,"EUR","Händler","", "",MandateId:"AB-123 456");
+            Check(RecurringEvidence.Key(sample,"Händler")==RecurringEvidence.Key(sample with{MandateId="ab123456"},"Händler"));
+        });
+        Test("Bank standing orders preserve the booking and do not charge the cycle twice",()=>
+        {
+            var account=new Account("a","Giro","DE89370400440532013000","EUR",1000);
+            var today=new DateOnly(2026,11,20);
+            var order=new StandingOrder("Vermietung",200,"EUR",new(2026,1,10),null,null,1,[],10,"Miete",null,"DE12500105170648489890");
+            var booking=new Entry("b","a",new(2026,11,10),-200,"EUR","Vermietung","Miete","Wohnen & Kredit",CounterpartyIban:order.Iban!);
+            var cache=new StandingOrdersSnapshot(DateTimeOffset.UtcNow,[order]);
+            var summary=RecurringSummary.Calculate([booking],account,new(),today,standingOrders:cache);
+            Check(summary.Outstanding==0&&summary.Payments.Single().EntryIds.SequenceEqual(["b"]));
+            Check(Subscriptions.ForAccount([booking],account,summary).Single().Entries.Single()==booking);
+            Check(RecurringSummary.Calculate([],account,new(),today,standingOrders:cache).Outstanding==200);
+        });
+        Test("Bank source amounts preserve cents and merchants behind Stripe and branch IDs",()=>
+        {
+            Check(BankAmount.Parse("-10,99")==-10.99m&&BankAmount.Parse("1.234,56")==1234.56m);
+            var entry=new Entry("a","a",new(2026,10,1),-25,"EUR","Stripe","", "",UltimateCounterparty:"SMASHCALY.DE/SIEGEN/DE");
+            Check(MerchantResolver.Resolve(entry).Equals("smashcaly.de",StringComparison.OrdinalIgnoreCase));
+            Check(MerchantResolver.Clean("00956 McDonalds//Freudenberg/DE")=="McDonalds");
+            Check(MerchantResolver.Clean("1822 direkt")=="1822 Direkt");
+        });
+        Test("Standing order dates preserve the contractual day and the end date",()=>{
+            var row=JsonNode.Parse("""{"startDate":"2024-01-31","endDate":"2024-03-31","day":31,"frequency":{"months":1},"amount":{"amount":"9.50","currency":"EUR"},"creditor":{"name":"Beispiel"},"remittanceInformation":["Zeile 1","Zeile 2"]}""")!;
+            var order=StandingOrder.Parse(row);
+            Check(order.Amount==9.50m&&order.Purpose=="Zeile 1 Zeile 2");
+            Check(order.Next(new(2024,2,1))==new DateOnly(2024,2,29));
+            Check(order.Next(new(2024,3,1))==new DateOnly(2024,3,31));
+            Check(order.Next(new(2024,4,1))==null);
+            Check((order with{Months=null,Days=1,End=null}).Next(new(2026,1,1))==new DateOnly(2026,1,1));
+        });
+        Test("Archived categories retain the stored assignment while falling back in the UI",()=>{
+            var data=new BankData {CategoryNames=new(){["custom/example"]="Eigene Kategorie"}};
+            data.ArchivedCategories.Add("custom/example");
+            Check(!BookingCategories.Keys(data).Contains("custom/example"));
+            Check(BookingCategories.Display(data,"custom/example")=="Unkategorisiert");
+            data.ArchivedCategories.Remove("custom/example");
+            Check(BookingCategories.Display(data,"custom/example")=="Eigene Kategorie");
+        });
+        if(StandingOrdersClient.Available)Test("Standing orders helper exchanges JSON with the Windows client",()=>{
+            using var client=new StandingOrdersClient(true);
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var response=client.CallAsync(new JsonObject{["op"]="version"},timeout.Token).GetAwaiter().GetResult();
+            Check(response["service"]?.GetValue<string>()=="StandingOrders");
+        });
+        Test("Available balance uses only outgoing pending amounts for a booked account",()=>{
+            var data=DemoData.Create();
+            var account=data.Accounts[0];
+            var pending=data.Entries.Single(e=>e.Id=="demo-pending");
+            Check(BalancePresentation.AvailableAfterPendingDebits(account,[pending,pending with{Amount=20},
+                pending with{AccountId="other"},pending with{Currency="USD"}])==account.Balance+pending.Amount);
+            Check(BalancePresentation.AvailableAfterPendingDebits(account with{BalanceIsBooked=false},[pending])==null);
+        });
+        Test("Merchant rules replace equivalent conditions and ignore the unknown placeholder",()=>{
+            var entry=DemoData.Create().Entries[0];
+            var old=new MerchantUserRule("old",true,100,"Empfänger","Ist",entry.Merchant," Unbekannt ");
+            var rules=new List<MerchantUserRule>{old};
+            Check(!UserMerchantRules.Matches(old,entry));
+            UserMerchantRules.Upsert(rules,old with{Id="new",Pattern=entry.Merchant.ToLowerInvariant(),Merchant="Supermarkt"});
+            Check(rules.Count==1&&UserMerchantRules.Apply(entry,rules).Merchant=="Supermarkt");
+        });
+        Test("The bank's error message and ServiceBlocked reason are retained",()=>{
+            var response=JsonNode.Parse("""{"type":"ServiceBlocked","code":0,"userMessage":"Banktext"}""")!.AsObject();
+            Check(YaxiClient.MapError(response).Message.Contains("Banktext")&&YaxiClient.MapError(response).Message.Contains("keine Konten"));
+            response["code"]=1;Check(YaxiClient.MapError(response).Message.Contains("Melde dich im Online-Banking"));
+        });
+        Test("TAN preference follows a unique label when the bank changes its key",()=>{
+            var prompt=JsonNode.Parse("""{"kind":"dialog","dialogContext":0,"input":{"kind":"selection","options":[{"key":"phone","label":"pushTAN"},{"key":"new","label":"chipTAN"}]}}""")!.AsObject();
+            var methods=TanMethods.Offered(prompt);
+            Check(TanMethods.SelectedIndex(methods,new("old","chipTAN"))==1);
+            Check(TanMethods.SelectedIndex(methods,new("new","unknown"))==-1);
+            prompt["dialogContext"]=1;
+            Check(TanMethods.Offered(prompt).Count==0);
+        });
+        Test("Custom category labels are searchable without changing stored category keys",()=>{
+            var data=DemoData.Create();
+            var entry=data.Entries[0] with{Category="custom/fixture"};
+            data.CategoryNames[entry.Category]="Wocheneinkauf";
+            Check(BookingFilters.Select([entry],entry.AccountId,false,new[]{BookingFilter.All},"Wocheneinkauf",
+                categoryLabel:key=>BookingCategories.Display(data,key)).Single().Category==entry.Category);
+        });
         Test("Remote logos use whitelist, persist cache and enforce daily request budget",()=>{
             string root=Path.Combine(Path.GetTempPath(),"sb-logo-test-"+Guid.NewGuid().ToString("N"));
             using var bitmap=new Bitmap(128,128);using var stream=new MemoryStream();bitmap.Save(stream,System.Drawing.Imaging.ImageFormat.Png);
@@ -218,9 +383,22 @@ internal static class SelfTests
             var template=new PaymentTemplate("a","Favorite",new("account","Recipient","DE89370400440532013000",20,"Test"),true);Check(JsonSerializer.Deserialize<PaymentTemplate>(JsonSerializer.Serialize(template))==template);
         });
         Test("Original theme palettes preserve mood level and disable BTX imagery and ripple",()=>{
-            var preferences=new AppPreferences{ThemeId="gameboy"};var card=BalancePresentation.Create(-20,preferences);Check(card.Level==1&&card.Top.ToArgb()==ColorTranslator.FromHtml("#9BBC0F").ToArgb()&&card.Top==card.Bottom);
-            preferences.ThemeId="btx";var btx=ThemePalette.For(preferences);Check(!btx.Ripple&&!btx.MerchantLogos&&!btx.BankLogos&&btx.Text("Konto")=="KONTO");using var font=btx.Font(14);Check(font.FontFamily.Name.Contains("VT323"));
-            preferences.ThemeId="default";preferences.DarkAppearance=true;card=BalancePresentation.Create(2500,preferences);Check(card.Top.GetBrightness()<.4&&card.Ink.GetBrightness()>.4);
+            var preferences=new AppPreferences{ThemeId="gameboy"};
+            var card=BalancePresentation.Create(-20,preferences);
+            if(card.Level!=1||card.Top.ToArgb()!=ColorTranslator.FromHtml("#9BBC0F").ToArgb()||card.Top!=card.Bottom)
+                throw new InvalidOperationException($"Game Boy: Stufe {card.Level}, Fläche {card.Top}/{card.Bottom}.");
+            preferences.ThemeId="btx";
+            var btx=ThemePalette.For(preferences);
+            if(btx.Ripple||btx.MerchantLogos||btx.BankLogos||btx.Text("Konto")!="KONTO")
+                throw new InvalidOperationException("BTX-Konfiguration für Text, Logos oder Ripple weicht ab.");
+            using var font=btx.Font(14);
+            if(!font.FontFamily.Name.Contains("VT323",StringComparison.Ordinal))
+                throw new InvalidOperationException("BTX-Schrift: "+font.FontFamily.Name);
+            preferences.ThemeId="default";
+            preferences.DarkAppearance=true;
+            card=BalancePresentation.Create(2500,preferences);
+            if(card.Top.GetBrightness()>=.4||card.Ink.GetBrightness()<=.4)
+                throw new InvalidOperationException($"Dunkle Standardkarte: Fläche {card.Top}, Schrift {card.Ink}.");
         });
         Test("OFX export roundtrip preserves booked amounts, text and account scope",()=>{
             var data=DemoData.Create();var account=data.Accounts[0];data.Entries[0]=data.Entries[0] with{Merchant="A & B <Shop>",Purpose="Rechnung <1> & Test"};var result=StatementImport.Ofx(StatementExport.Ofx(account,data.Entries),account);var expected=data.Entries.Where(e=>e.AccountId==account.Id&&!e.Pending).ToArray();Check(result.Count==expected.Length&&result.Sum(e=>e.Amount)==expected.Sum(e=>e.Amount)&&result.Any(e=>e.Merchant=="A & B <Shop>"&&e.Purpose=="Rechnung <1> & Test"));

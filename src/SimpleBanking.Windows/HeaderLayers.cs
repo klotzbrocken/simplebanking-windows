@@ -11,12 +11,13 @@ internal static class BookingFilters
 {
     internal static List<Entry> Select(IEnumerable<Entry> entries, string? accountId, bool unified, BookingFilter filter, string query, ISet<(string AccountId,string Merchant)>? fixedMerchants = null)
         => Select(entries,accountId,unified,new[]{filter},query,fixedMerchants);
-    internal static List<Entry> Select(IEnumerable<Entry> entries,string? accountId,bool unified,IEnumerable<BookingFilter> filters,string query,ISet<(string AccountId,string Merchant)>? fixedMerchants=null)
+    internal static List<Entry> Select(IEnumerable<Entry> entries,string? accountId,bool unified,IEnumerable<BookingFilter> filters,string query,ISet<(string AccountId,string Merchant)>? fixedMerchants=null,Func<string,string>? categoryLabel=null)
     {
         var selected=filters.ToArray();
         query = query.Trim();
-        return entries.Where(e => (unified || e.AccountId == accountId) && selected.All(filter=>filter==BookingFilter.FixedCosts ? fixedMerchants?.Contains((e.AccountId,RecurringCosts.Merchant(e)))==true : Matches(e,filter)) &&
-            (query.Length == 0 || (e.Merchant + " " + e.Purpose + " " + e.Category + " " + e.Note + " " + e.Amount.ToString("N2") + " " + e.Date.ToString("MMMM yyyy")).Contains(query,StringComparison.CurrentCultureIgnoreCase)))
+        return entries.Where(e => (unified || e.AccountId == accountId) && selected.All(filter=>filter==BookingFilter.FixedCosts ? fixedMerchants?.Contains((e.AccountId,RecurringCosts.Merchant(e)))==true : Matches(e,filter)||
+            (filter==BookingFilter.Uncategorized&&categoryLabel?.Invoke(e.Category)=="Unkategorisiert")) &&
+            (query.Length == 0 || (e.Merchant + " " + e.Purpose + " " + (categoryLabel?.Invoke(e.Category)??e.Category) + " " + e.Note + " " + e.Amount.ToString("N2") + " " + e.Date.ToString("MMMM yyyy")).Contains(query,StringComparison.CurrentCultureIgnoreCase)))
             .OrderByDescending(e => e.Date).ToList();
     }
     internal static bool Matches(Entry entry, BookingFilter filter) => filter switch {

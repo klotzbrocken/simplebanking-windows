@@ -10,7 +10,11 @@ internal sealed class BookingRow : Control
     readonly ToolTip hint = new();
     bool selected;
     readonly ThemePalette theme;
-    internal BookingRow(Entry entry, bool hidden, bool categories, bool pendingAsPill,ThemePalette? theme=null) {
+    readonly string categoryLabel;
+    readonly Color categoryTint;
+    internal BookingRow(Entry entry, bool hidden, bool categories, bool pendingAsPill,ThemePalette? theme=null,string? categoryLabel=null,Color? categoryTint=null) {
+        this.categoryLabel=categoryLabel??entry.Category;
+        this.categoryTint=categoryTint??BookingCategories.Tint(entry.Category);
         this.theme=theme??ThemePalette.For(new());SetStyle(ControlStyles.SupportsTransparentBackColor,true);BackColor=Color.Transparent;
         this.entry=entry; this.hidden=hidden; this.categories=categories; pendingPill = entry.Pending && pendingAsPill; logo=this.theme.MerchantLogos?MerchantArtwork.Load(entry):null;
         Height = categories || pendingPill ? 62 : 48; Margin=Padding.Empty; TabStop=true; Cursor=Cursors.Hand;
@@ -43,10 +47,25 @@ internal sealed class BookingRow : Control
         int textRight=amountLeft-10-(entry.Note.Length>0?14:0);
         int nameWidth=Math.Max(10,textRight-70);
         bool wide=Width>=680; if(wide) nameWidth=Math.Min(nameWidth,200);
-        int nameY=categories?center-19:center-10;
+        bool inline=categories&&wide&&!theme.Lofi;
+        int pillWidth=TextRenderer.MeasureText(categoryLabel,small).Width+12;
+        if (inline) nameWidth=Math.Max(10,Math.Min(Math.Min(nameWidth,TextRenderer.MeasureText(entry.Merchant,main).Width),textRight-90-pillWidth));
+        int nameY=categories&&!inline?center-19:center-10;
         TextRenderer.DrawText(g,theme.Text(entry.Merchant),main,new Rectangle(70,nameY,nameWidth,20),Tone(theme.Ink),flags);
-        if(categories) TextRenderer.DrawText(g,entry.Category,small,new Rectangle(70,center+2,Math.Max(10,nameWidth),20),Tone(theme.Secondary),flags);
-        if(wide) TextRenderer.DrawText(g,entry.Purpose,body,new Rectangle(70+nameWidth+8,center-10,Math.Max(1,textRight-68-nameWidth),20),Tone(theme.Secondary),flags);
+        int purposeLeft=70+nameWidth+8;
+        if(categories)
+        {
+            if (theme.Lofi) TextRenderer.DrawText(g,theme.Text(categoryLabel),small,new Rectangle(70,center+2,nameWidth,20),Tone(theme.Secondary),flags);
+            else
+            {
+                int left=inline?purposeLeft:70;
+                int width=Math.Min(pillWidth,textRight-left);
+                var fill=ThemePalette.Blend(theme.Surface,categoryTint,.22);
+                if (width>12) Pill(g,categoryLabel,small,new Point(left,inline?center-8:center+3),width,theme.Ink,fill);
+                if (inline) purposeLeft+=Math.Max(0,width)+8;
+            }
+        }
+        if(wide&&purposeLeft<textRight) TextRenderer.DrawText(g,entry.Purpose,body,new Rectangle(purposeLeft,center-10,textRight-purposeLeft,20),Tone(theme.Secondary),flags);
         if(theme.DottedLeaders&&!wide){int start=70+Math.Min(nameWidth,TextRenderer.MeasureText(theme.Text(entry.Merchant),main).Width)+5;if(start<amountLeft-8){using var leader=new Pen(theme.Secondary){DashStyle=DashStyle.Dot};g.DrawLine(leader,start,center+4,amountLeft-8,center+4);}}
         if(entry.Note.Length>0) { using var pen=new Pen(Tone(Color.Gray),1); g.DrawLine(pen,amountLeft-18,center+3,amountLeft-11,center-4); g.DrawLine(pen,amountLeft-19,center+5,amountLeft-12,center+5); }
         TextRenderer.DrawText(g,amount,main,new Rectangle(amountLeft,pendingPill?center-20:center-10,amountWidth,20),Tone(entry.Amount>0?theme.Positive:theme.IsDefault?theme.Ink:theme.Negative),flags|TextFormatFlags.Right);

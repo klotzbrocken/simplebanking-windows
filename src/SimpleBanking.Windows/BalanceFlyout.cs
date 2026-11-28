@@ -10,6 +10,7 @@ internal sealed class BalanceFlyout : Form
     readonly HeaderIcon send;
     readonly HeaderIcon pin;
     readonly HeaderIcon closeWidget;
+    readonly Button update;
     readonly System.Windows.Forms.Timer hoverTimer=new(){Interval=80};
     internal void SetWidgetHover(bool inside){card.SetPrivacyHidden(IsPinned&&!inside);}
     internal void CloseWidget(){if(quickSend?.Busy==true)return;SetPinned(false);Hide();}
@@ -27,6 +28,10 @@ internal sealed class BalanceFlyout : Form
         ClientSize = new Size(348, 178); Controls.Add(slots);
         card=new BalanceCard(owner,true) { Dock=DockStyle.Top,Height=140 };
         Controls.Add(card);
+        update=new Button{Dock=DockStyle.Top,Height=28,Visible=false};
+        update.Click+=(_,_)=>{if(!IsPinned)Hide();owner.OpenUpdater();};
+        Controls.Add(update);
+        update.BringToFront();
         send=new HeaderIcon("send","Geld senden",ToggleQuickSend);pin=new HeaderIcon("pin","Im Vordergrund halten",()=>SetPinned(!IsPinned),()=>IsPinned);Controls.Add(send);Controls.Add(pin);pin.BringToFront();
         closeWidget=new HeaderIcon("close","Widget schließen",CloseWidget){Visible=false};Controls.Add(closeWidget);closeWidget.BringToFront();
         hoverTimer.Tick+=(_,_)=>{if(Visible&&IsPinned)SetWidgetHover(RectangleToScreen(ClientRectangle).Contains(Cursor.Position));};
@@ -91,11 +96,16 @@ internal sealed class BalanceFlyout : Form
         slots.UpdateAccounts(accounts,owner.SelectedAccountIndex,owner.AllAccountsSelected,BalancePresentation.Create(owner.CurrentBalance,owner.Preferences),owner.Theme.BankLogos);
         float scale=DeviceDpi/96f;
         if(owner.QuickSendAccountId==null&&quickSend!=null){quickSend.Dispose();quickSend=null;}
-        int oldBottom=Bottom;Height=(int)((178+(quickSend?.PreferredHeight??0))*scale);if(Visible&&!IsPinned)Top=Math.Max(Screen.FromPoint(Location).WorkingArea.Top,oldBottom-Height);if(quickSend!=null){quickSend.SetBounds(0,(int)(178*scale),ClientSize.Width,(int)(quickSend.PreferredHeight*scale));quickSend.RefreshAccount();}slots.Visible=accounts.Count>1;
-        slots.SetBounds((int)(12*scale),(int)(140*scale),ClientSize.Width-(int)((IsPinned?126:96)*scale),(int)(38*scale));
-        send.SetBounds(ClientSize.Width-(int)(40*scale),(int)(143*scale),(int)(28*scale),(int)(28*scale));send.Enabled=!owner.IsLocked;pin.SetBounds(ClientSize.Width-(int)(74*scale),(int)(143*scale),(int)(28*scale),(int)(28*scale));
+        var release=owner.IsDemo?null:owner.AvailableUpdate;
+        update.Visible=release!=null;
+        update.Text=release==null?"":"Update "+release.Tag+" verfügbar";
+        int offset=release==null?0:(int)(28*scale);
+        if(offset>0)update.Height=offset;
+        int oldBottom=Bottom;Height=offset+(int)((178+(quickSend?.PreferredHeight??0))*scale);if(Visible&&!IsPinned)Top=Math.Max(Screen.FromPoint(Location).WorkingArea.Top,oldBottom-Height);if(quickSend!=null){quickSend.SetBounds(0,offset+(int)(178*scale),ClientSize.Width,(int)(quickSend.PreferredHeight*scale));quickSend.RefreshAccount();}slots.Visible=accounts.Count>1;
+        slots.SetBounds((int)(12*scale),offset+(int)(140*scale),ClientSize.Width-(int)((IsPinned?126:96)*scale),(int)(38*scale));
+        send.SetBounds(ClientSize.Width-(int)(40*scale),offset+(int)(143*scale),(int)(28*scale),(int)(28*scale));send.Enabled=!owner.IsLocked;pin.SetBounds(ClientSize.Width-(int)(74*scale),offset+(int)(143*scale),(int)(28*scale),(int)(28*scale));
         closeWidget.Tint=owner.Theme.Secondary;closeWidget.TextMode=!owner.Theme.GlyphControls;
-        closeWidget.SetBounds(ClientSize.Width-(int)(106*scale),(int)(143*scale),(int)(28*scale),(int)(28*scale));closeWidget.Visible=IsPinned;closeWidget.Enabled=quickSend?.Busy!=true;
+        closeWidget.SetBounds(ClientSize.Width-(int)(106*scale),offset+(int)(143*scale),(int)(28*scale),(int)(28*scale));closeWidget.Visible=IsPinned;closeWidget.Enabled=quickSend?.Busy!=true;
         card.Height=(int)(140*scale);card.RefreshCard();
         if(Visible&&!dragging)FitWidgetToDisplay();
     }

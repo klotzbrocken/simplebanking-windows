@@ -21,7 +21,7 @@ internal sealed class AppPreferences
     public int AutoLockMinutes {get;set;}
     public int RefreshMinutes { get; set; } = 240;
     public bool LoadTransactionsOnStart { get; set; }
-    public bool ShowCategories { get; set; }
+    public bool ShowCategories { get; set; } = true;
     public bool RippleAlwaysOn { get; set; } = true;
     public bool MonthRingEnabled { get; set; } = true;
     public bool MmiIncludeSavings { get; set; } = true;
@@ -29,6 +29,9 @@ internal sealed class AppPreferences
     public bool PendingAsPill { get; set; } = true;
     public int FlyoutSubtitleStyle { get; set; }
     public int PanelSubtitleStyle { get; set; }
+    public int BalanceCardView { get; set; }
+    public int WideWindowWidth { get; set; }
+    public int WideWindowHeight { get; set; }
     public Dictionary<string,AccountFinanceSettings> AccountFinance { get; set; } = new();
     internal AccountFinanceSettings FinanceFor(string accountId) {
         if(!AccountFinance.TryGetValue(accountId,out var settings))AccountFinance[accountId]=settings=new();
@@ -162,6 +165,7 @@ internal sealed partial class SettingsWindow : Form
                     row.Controls.Add(picture);row.Controls.Add(new Label{Text=account.Name+"\n"+account.Iban,Location=new Point(40,4),Size=new Size(405,44)});body.Controls.Add(row);
                 }
                 Action("Konto hinzufügen", owner.AddBankFromSettings);
+                owner.AddTanSettings(body);
                 SalarySettings();
                 TextLine("Automatische Aktualisierung");
                 int[] minutes = [0,60,120,180,240,360];
@@ -189,6 +193,7 @@ internal sealed partial class SettingsWindow : Form
                 Toggle("Ripple bei jedem Öffnen", prefs.RippleAlwaysOn, v => prefs.RippleAlwaysOn = v);
                 Toggle("„Vorgemerkt“ als Pille anzeigen", prefs.PendingAsPill, v => prefs.PendingAsPill = v,"Markiert vorgemerkte Buchungen mit einer eigenen Kapsel. Aus: Die Zeile bleibt gedimmt, aber ohne Kapsel.");
                 Toggle("Kategorien anzeigen", prefs.ShowCategories, v => prefs.ShowCategories = v);
+                Action("Kategorien verwalten …",owner.ManageCategories);
                 break;
             case 4:
                 TextLine("Automatisch sperren",true);

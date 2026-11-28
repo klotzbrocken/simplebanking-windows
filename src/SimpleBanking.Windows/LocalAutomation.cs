@@ -15,6 +15,7 @@ internal static class LocalAutomation
     static JsonObject Schema(string name) {
         if(name=="prepare_transfer")return new(){["type"]="object",["properties"]=new JsonObject{["account_id"]=new JsonObject{["type"]="string"},["recipient"]=new JsonObject{["type"]="string"},["iban"]=new JsonObject{["type"]="string"},["amount"]=new JsonObject{["type"]="number"},["purpose"]=new JsonObject{["type"]="string"},["date"]=new JsonObject{["type"]="string"},["request_id"]=new JsonObject{["type"]="string"}},["required"]=new JsonArray("account_id","recipient","iban","amount","purpose","request_id"),["additionalProperties"]=false};
         var properties=new JsonObject{["account_id"]=new JsonObject{["type"]="string"},["currency"]=new JsonObject{["type"]="string"}};
+        if(name=="get_subscriptions")properties["tab"]=new JsonObject{["type"]="string"};
         if(name is not ("get_fixed_costs" or "get_subscriptions")) {
             foreach(var field in new[]{"category","search","date_from","date_to"})properties[field]=new JsonObject{["type"]="string"};
             foreach(var field in new[]{"days","offset","limit"})properties[field]=new JsonObject{["type"]="integer"};
@@ -41,10 +42,12 @@ internal static class LocalAutomation
         if(from>to)throw new InvalidDataException("Ungültiger Zeitraum");
         var rows=data.Entries.Where(e=>(account==null||e.AccountId==account)&&e.Date>=from&&e.Date<=to&&(name=="get_transactions"||e.Date<=today)
             &&(args["currency"]==null||e.Currency==args["currency"]!.GetValue<string>())
-            &&(args["category"]==null||e.Category==args["category"]!.GetValue<string>())
+            &&(args["category"]==null||e.Category==args["category"]!.GetValue<string>()||
+                BookingCategories.Display(data,e.Category)==args["category"]!.GetValue<string>())
             &&(args["search"]==null||(e.Merchant+" "+e.Purpose).Contains(args["search"]!.GetValue<string>(),StringComparison.OrdinalIgnoreCase))
             &&(args["min_amount"]==null||e.Amount>=args["min_amount"]!.GetValue<decimal>())
-            &&(args["max_amount"]==null||e.Amount<=args["max_amount"]!.GetValue<decimal>())).ToArray();
+            &&(args["max_amount"]==null||e.Amount<=args["max_amount"]!.GetValue<decimal>()))
+            .Select(e=>e with {Category=BookingCategories.Display(data,e.Category)}).ToArray();
         return name switch{
             "get_accounts"=>data.Accounts.Where(a=>account==null||a.Id==account).Select(a=>new{id=a.Id,name=a.Name,iban=a.Iban,currency=a.Currency,balance=a.BalanceKnown?(decimal?)a.Balance:null}).ToArray(),
             "get_transactions"=>rows.OrderByDescending(e=>e.Date).ThenBy(e=>e.AccountId,StringComparer.Ordinal).ThenBy(e=>e.Id,StringComparer.Ordinal).Skip(offset).Take(limit).Select(e=>new{id=e.Id,account_id=e.AccountId,date=e.Date,amount=e.Amount,currency=e.Currency,merchant=e.Merchant,purpose=e.Purpose,category=e.Category,pending=e.Pending}).ToArray(),
@@ -56,14 +59,20 @@ internal static class LocalAutomation
         };
     }
     static object AnalysisQuery(BankData data,string name,JsonObject args,AppPreferences preferences,DateOnly today) {
-        if(args.Any(p=>p.Key is not ("account_id" or "currency")))throw new InvalidDataException("Auswertungen erlauben nur account_id und currency; Zeitraum und Korrekturen entsprechen der App.");
+        if(args.Any(p=>p.Key is not ("account_id" or "currency")&&(name!="get_subscriptions"||p.Key!="tab")))
+            throw new InvalidDataException("Ungültiger Auswertungsfilter.");
+        string? tab=args["tab"]?.GetValue<string>();
+        static string Fold(string label)=>AssignmentRules.Normalize(label).Replace("ae","a",StringComparison.Ordinal);
         var accounts=data.Accounts.Where(a=>(args["account_id"]==null||a.Id==args["account_id"]!.GetValue<string>())&&(args["currency"]==null||a.Currency==args["currency"]!.GetValue<string>()));
         return accounts.Select(a=>{
             var rows=data.Entries.Where(e=>e.AccountId==a.Id&&e.Currency==a.Currency).ToArray();
-            var summary=RecurringSummary.Calculate(rows,a,preferences.FinanceFor(a.Id),today,data.RecurringAssignments,data.Rules);
+            var summary=RecurringSummary.Calculate(rows,a,preferences.FinanceFor(a.Id),today,data.RecurringAssignments,data.Rules,
+                data.StandingOrders.GetValueOrDefault(a.Id),data.Accounts);
             object items=name=="get_fixed_costs"
                 ? (summary.CycleStart is {} start && summary.CycleEnd is {} end?RecurringCosts.OutstandingPayments(summary.Payments,start,end):Enumerable.Empty<RecurringPayment>()).Select(p=>new{merchant=p.Merchant,group_key=p.GroupKey,amount=p.AverageAmount,frequency=Subscriptions.Frequency(p.Frequency),last_date=p.LastDate,next_date=RecurringCosts.NextExpected(p)}).ToArray()
-                : Subscriptions.Detect(rows,a.BankName??a.Name,data.Rules,data.RecurringAssignments).Select(s=>new{merchant=s.Name,group_key=s.Id,amount=s.Average,monthly_amount=s.Monthly,frequency=Subscriptions.Frequency(s.Cadence),last_date=s.LastDate,tab=s.Tab,cancellation_url=s.CancellationUrl}).ToArray();
+                : Subscriptions.ForAccount(rows,a,summary,data.Rules,data.RecurringAssignments)
+                    .Where(s=>tab==null||Fold(s.Tab)==Fold(tab))
+                    .Select(s=>new{merchant=s.Name,group_key=s.Id,amount=s.Average,monthly_amount=s.Monthly,frequency=Subscriptions.Frequency(s.Cadence),last_date=s.LastDate,tab=s.Tab,cancellation_url=s.CancellationUrl}).ToArray();
             return new{account_id=a.Id,account_name=a.Name,currency=a.Currency,calculated_at=DateTimeOffset.UtcNow,bank_data_updated_at=a.BalanceFetchedAt,cycle_start=summary.CycleStart,cycle_end=summary.CycleEnd,outstanding=name=="get_fixed_costs"?summary.Outstanding:null,items};
         }).ToArray();
     }
@@ -80,7 +89,30 @@ internal static class LocalAutomation
         if(demo){if(name=="list_tools")return JsonSerializer.SerializeToNode(ToolDefinitions(ToolNames));return JsonSerializer.SerializeToNode(Query(DemoData.Create(),name,args));}
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));using var pipe=new NamedPipeClientStream(".",PipeName,PipeDirection.InOut,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);await pipe.ConnectAsync(timeout.Token);using var writer=new StreamWriter(pipe,new UTF8Encoding(false),leaveOpen:true){AutoFlush=true};using var reader=new StreamReader(pipe,Encoding.UTF8,leaveOpen:true);await writer.WriteLineAsync(new JsonObject{["name"]=name,["arguments"]=args.DeepClone(),["token"]=ClientToken(Environment.GetEnvironmentVariable("SIMPLEBANKING_TOKEN"),Environment.GetEnvironmentVariable("SIMPLEBANKING_MCP_TOKEN"))}.ToJsonString());string? line=await reader.ReadLineAsync(timeout.Token);var response=JsonNode.Parse(line??"null");if(response?["error"] is {} error)throw new InvalidOperationException(error.GetValue<string>());return response?["result"]?.DeepClone();
     }
-    internal static int RunCli(string[] args){try{int index=Array.IndexOf(args,"--cli");string name=args.ElementAtOrDefault(index+1)??"get_accounts";name=name switch{"fixed"=>"get_fixed_costs","subs"=>"get_subscriptions",_=>name};var options=args.ElementAtOrDefault(index+2) is {} json&&json.StartsWith('{')?JsonNode.Parse(json)!.AsObject():new JsonObject();Console.WriteLine(Call(args.Contains("--demo"),name,options).GetAwaiter().GetResult()?.ToJsonString());return 0;}catch(Exception ex){Console.Error.WriteLine("Abfrage nicht verfügbar: "+ex.GetType().Name+". App entsperren, CLI/MCP einschalten und SIMPLEBANKING_TOKEN für einen freigegebenen Client setzen.");return 1;}}
+    internal static int RunCli(string[] args)
+    {
+        try
+        {
+            int index=Array.IndexOf(args,"--cli");
+            string name=args.ElementAtOrDefault(index+1)??"get_accounts";
+            name=name switch{"fixed"=>"get_fixed_costs","subs"=>"get_subscriptions",_=>name};
+            var options=args.ElementAtOrDefault(index+2) is {} json&&json.StartsWith('{')?JsonNode.Parse(json)!.AsObject():new JsonObject();
+            int tab=Array.IndexOf(args,"--tab",index+1);
+            if(tab>=0)
+            {
+                if(name!="get_subscriptions"||args.ElementAtOrDefault(tab+1) is not {} filter||filter.StartsWith("--",StringComparison.Ordinal))
+                    throw new InvalidDataException("Für --tab ist der Name eines Abo-Reiters erforderlich.");
+                options["tab"]=filter;
+            }
+            Console.WriteLine(Call(args.Contains("--demo"),name,options).GetAwaiter().GetResult()?.ToJsonString());
+            return 0;
+        }
+        catch(Exception ex)
+        {
+            Console.Error.WriteLine("Abfrage nicht verfügbar: "+ex.GetType().Name+". App entsperren, CLI/MCP einschalten und SIMPLEBANKING_TOKEN für einen freigegebenen Client setzen.");
+            return 1;
+        }
+    }
     internal static int RunMcp(bool demo){
         Console.InputEncoding=Encoding.UTF8;Console.OutputEncoding=new UTF8Encoding(false);
         return RunMcp(Console.In,Console.Out,(name,args)=>Call(demo,name,args).GetAwaiter().GetResult());

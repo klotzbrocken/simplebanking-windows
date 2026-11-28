@@ -22,11 +22,31 @@ internal sealed partial class MainWindow
     }
     void AddBank()
     {
-        if (!RequireUnlocked() || demo || bankBusy) return;
+        if (bankBusy) return;
+        if (demo)
+        {
+            if (!launchedInDemo)
+            {
+                demo = false;
+                Text = "simplebanking";
+                Preferences = AppPreferences.Load();
+                password = null;
+                data = new();
+                ApplyPreferences();
+                Populate();
+                Unlock();
+                return;
+            }
+            LiveSetupRequested?.Invoke();
+            return;
+        }
+        if (!RequireUnlocked()) return;
         if (data.Yaxi == null) data.Yaxi = new(false);
         using var setup = new BankSetupWindow(data.Yaxi);
         if (setup.ShowDialog(this) != DialogResult.OK || setup.Connection == null) return;
-        data.Connections.Add(setup.Connection); data.Accounts.AddRange(setup.Accounts); Save(); Populate();
+        data.Connections.Add(setup.Connection); data.Accounts.AddRange(setup.Accounts);
+        if(setup.AvailableTanMethods.Count>0)data.OfferedTanMethods[setup.Connection.Id]=setup.AvailableTanMethods;
+        Save(); Populate();
         status.Text = "Bankverbindung gespeichert. Kontostand und Umsätze können jetzt abgerufen werden.";
     }
     void RefreshBank() => RefreshBankRange(null);
@@ -45,7 +65,7 @@ internal sealed partial class MainWindow
             var flow = new BankFlow(client);
             async Task<JsonObject> Run(string service, JsonObject request, JsonNode? ticketData = null) {
                 var result=await bankReadAccess.RunAsync(connection,service,request,()=>tickets.IssueAsync(service,ticketData,timeout.Token),
-                    next=>flow.RunAsync(next,service,r=>BankDialogs.Prompt(this,client,next["ticket"]!.GetValue<string>(),callback,r,timeout.Token),timeout.Token,allowInteractive),timeout.Token,allowInteractive);
+                    next=>flow.RunAsync(next,service,r=>PromptBankApproval(connection,client,next["ticket"]!.GetValue<string>(),callback,r,timeout.Token),timeout.Token,allowInteractive),timeout.Token,allowInteractive);
                 if (result["connectionData"] is JsonArray) {
                     connection = BankReadAccess.UpdatedConsent(connection,result);
                     var i = data.Connections.FindIndex(c => c.Id == connection.Id); data.Connections[i] = connection; Save();
@@ -56,9 +76,9 @@ internal sealed partial class MainWindow
             status.Text = "Kontostand wird abgerufen …";
             var balances = await Run("Balances", new JsonObject { ["op"] = "balances", ["accounts"] = new JsonArray(new JsonObject { ["iban"] = account.Iban, ["currency"] = account.Currency }) });
             var payload = TicketClient.DecodeJwt(balances["jwt"]!.GetValue<string>())["data"]!["data"]!;
-            var amount = BankMapping.Balance(payload, account);
+            var amount = BankMapping.Balance(payload, account, out bool booked);
             if (amount == null) throw new InvalidDataException("Kein gebuchter Saldo für dieses Konto und diese Währung erhalten.");
-            var index = data.Accounts.FindIndex(a => a.Id == account.Id); data.Accounts[index] = account with { Balance = amount.Value, BalanceKnown = true, BalanceFetchedAt = DateTimeOffset.UtcNow }; Save();
+            var index = data.Accounts.FindIndex(a => a.Id == account.Id); data.Accounts[index] = account with { Balance = amount.Value, BalanceKnown = true, BalanceFetchedAt = DateTimeOffset.UtcNow, BalanceIsBooked=booked }; Save();
             status.Text = "Umsätze werden abgerufen …";
             var to = DateOnly.FromDateTime(DateTime.Today);var from = historyFrom ?? BankReadAccess.AutomaticFrom(to);
             var transactions = await Run("Transactions", new JsonObject { ["op"] = "transactions" }, new JsonObject {
@@ -96,7 +116,10 @@ internal sealed partial class MainWindow
 
 internal static class BankMapping
 {
-    public static decimal? Balance(JsonNode payload, Account account,DateTimeOffset? now=null)
+    public static decimal? Balance(JsonNode payload, Account account,DateTimeOffset? now=null) =>
+        Balance(payload,account,out _,now);
+
+    internal static decimal? Balance(JsonNode payload, Account account,out bool booked,DateTimeOffset? now=null)
     {
         var matched = payload["balances"]?.AsArray().FirstOrDefault(b => BankingRules.NormalizeIban(b?["account"]?["iban"]?.GetValue<string>() ?? "") == account.Iban);
         var instant=now??DateTimeOffset.UtcNow;
@@ -107,7 +130,8 @@ internal static class BankMapping
             .OrderBy(b=>b.Row["creditLimitIncluded"]?.GetValue<bool>()==true)
             .ThenByDescending(b=>b.At)
             .ThenBy(b=>b.Row["balanceType"]!.GetValue<string>()!="Booked").FirstOrDefault();
-        return selected==null?null:decimal.Parse(selected.Row["amount"]!.GetValue<string>(),CultureInfo.InvariantCulture);
+        booked = selected?.Row["balanceType"]?.GetValue<string>() == "Booked";
+        return selected==null?null:BankAmount.Parse(selected.Row["amount"]?.GetValue<string>());
     }
     static DateTimeOffset? BalanceDate(JsonNode? node) {
         if(node==null)return null;
@@ -119,7 +143,7 @@ internal static class BankMapping
         var output = new List<Entry>(); var occurrences = new Dictionary<string, int>();
         foreach (var n in input) {
             if (n == null) throw new InvalidDataException("Leere Buchung.");
-            var amount = decimal.Parse(n["amount"]!["amount"]!.GetValue<string>(), CultureInfo.InvariantCulture);
+            var amount = BankAmount.Parse(n["amount"]?["amount"]?.GetValue<string>());
             var currency = n["amount"]!["currency"]!.GetValue<string>();
             if (currency != account.Currency) throw new InvalidDataException("Fremdwährung in Kontoumsätzen; Abgleich abgebrochen.");
             var dateText = n["bookingDate"]?.GetValue<string>() ?? n["valueDate"]?.GetValue<string>() ?? n["transactionDate"]?.GetValue<string>();
@@ -138,7 +162,9 @@ internal static class BankMapping
                 string.Equals(n["status"]?.GetValue<string>(),"Pending",StringComparison.OrdinalIgnoreCase),
                 ValueDate: valueDate, CounterpartyIban: party?["iban"]?.GetValue<string>() ?? "", CounterpartyBic: party?["bic"]?.GetValue<string>() ?? "",
                 AdditionalInformation: n["additionalInformation"]?.GetValue<string>() ?? "", PurposeCode: n["purposeCode"]?.GetValue<string>() ?? "", BankCounterpartyName: party?["name"]?.GetValue<string>() ?? "", EndToEndId: n["endToEndId"]?.GetValue<string>() ?? "",
-                BankTransactionCode: BankBookingCode.Compact(n["bankTransactionCodes"]??n["bankTransactionCode"]),DateSource:n["bookingDate"]!=null?"bookingDate":n["valueDate"]!=null?"valueDate":"transactionDate"));
+                BankTransactionCode: BankBookingCode.Compact(n["bankTransactionCodes"]??n["bankTransactionCode"]),DateSource:n["bookingDate"]!=null?"bookingDate":n["valueDate"]!=null?"valueDate":"transactionDate",
+                BankRecord:n.ToJsonString(),MandateId:n["mandateId"]?.GetValue<string>()??"",CreditorId:n["creditorId"]?.GetValue<string>()??"",
+                UltimateCounterparty:party?["ultimate"]?.GetValue<string>()));
         }
         return output;
     }

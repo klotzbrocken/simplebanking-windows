@@ -1,0 +1,8 @@
+{
+  "name": "simplebanking-standing-orders",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "routex-client": "0.9.0"
+  }
+}
