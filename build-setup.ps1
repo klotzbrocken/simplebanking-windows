@@ -6,15 +6,11 @@ param(
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/scripts/environment.ps1"
 Initialize-Wix
+Initialize-WixBal
 $msi = (Resolve-Path -LiteralPath $MsiFile).Path
 $exe = Join-Path (Resolve-Path -LiteralPath $AppDirectory).Path 'simplebanking.exe'
 $version = (Get-Item -LiteralPath $exe -Force).VersionInfo.ProductVersion.Split('+')[0]
 if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Ungültige Programmversion.' }
-$extension = Join-Path $env:USERPROFILE '.wix\extensions\WixToolset.Bal.wixext\4.0.6\wixext4\WixToolset.Bal.wixext.dll'
-if (!(Test-Path -LiteralPath $extension)) {
-    & $wix extension add -g WixToolset.Bal.wixext/4.0.6
-    if ($LASTEXITCODE -ne 0) { throw 'WiX-Bootstrapper-Erweiterung konnte nicht installiert werden.' }
-}
 $intermediate = Join-Path $buildRoot 'installer\bundle'
 New-Item -ItemType Directory -Force -Path $intermediate | Out-Null
 $msiXml = [Security.SecurityElement]::Escape($msi)
@@ -45,6 +41,6 @@ $source = @"
 "@
 $sourceFile = Join-Path $intermediate 'simplebanking-bundle.wxs'
 [IO.File]::WriteAllText($sourceFile, $source)
-& $wix build $sourceFile -arch x64 -ext $extension -culture de-de -o $OutputFile -intermediateFolder $intermediate
+& $dotnet $wix build $sourceFile -arch x64 -ext $wixBal -culture de-de -o $OutputFile -intermediateFolder $intermediate
 if ($LASTEXITCODE -ne 0) { throw 'Setup.exe-Erstellung fehlgeschlagen.' }
 Get-Item -LiteralPath $OutputFile | Select-Object FullName,Length
