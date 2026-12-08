@@ -7,9 +7,21 @@ internal static class BookingEnrichment
         var old=existing.ToList();var priorOrphans=orphaned.ToList();var rows=incoming.ToList();var unmatched=new List<Entry>();
         // Match against the latest complete account state, including future rows.
         var matched=new HashSet<string>();
-        rows=Reconcile(old.Where(e=>e.AccountId==accountId).Concat(priorOrphans.Where(e=>e.AccountId==accountId)).DistinctBy(e=>e.Id),rows,unmatched,matched);
+        var currentVersions=rows.Select(BankBookingVersions.Key).OfType<BankBookingVersions.Identity>().ToHashSet();
+
         var ids=rows.Select(e=>e.Id).ToHashSet();
+        var protectedVersions=old.Where(e=>e.AccountId==accountId&&!ids.Contains(e.Id)
+            &&e.BankRecord!=null&&!e.Pending&&(!string.IsNullOrEmpty(e.Note)||e.Flagged||e.Attachments?.Count>0)
+            &&BankBookingVersions.Key(e) is {} key&&currentVersions.Contains(key)).ToList();
+        var protectedIds=protectedVersions.Select(e=>e.Id).ToHashSet();
+        rows=Reconcile(old.Concat(priorOrphans).Where(e=>e.AccountId==accountId&&!protectedIds.Contains(e.Id))
+            .DistinctBy(e=>e.Id),rows,unmatched,matched);
         var retained=old.Where(e=>e.AccountId!=accountId||(!ids.Contains(e.Id)&&!matched.Contains(e.Id)&&(e.Date<from||e.Date>to))).ToList();
+        var superseded=retained.Concat(unmatched).Where(e=>e.AccountId==accountId&&!ids.Contains(e.Id)
+            &&BankBookingVersions.Key(e) is {} key&&currentVersions.Contains(key)).Select(e=>e.Id).ToHashSet();
+        retained.RemoveAll(e=>e.AccountId==accountId&&superseded.Contains(e.Id));
+        retained.AddRange(protectedVersions);
+        unmatched.RemoveAll(e=>superseded.Contains(e.Id));
         var retainedIds=retained.Where(e=>e.AccountId==accountId).Select(e=>e.Id).ToHashSet();
         unmatched.RemoveAll(e=>retainedIds.Contains(e.Id));
         retained.AddRange(rows);

@@ -19,9 +19,12 @@ internal static class AutomationAccess
         return clients.FirstOrDefault(c=>!c.Revoked&&(c.ExpiresAt==null||c.ExpiresAt>DateTimeOffset.UtcNow)&&CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(c.TokenHash),hash))??throw new InvalidOperationException("Client-Token ungültig, abgelaufen oder widerrufen.");
     }
     internal static string Scope(string tool)=>tool switch{"get_accounts"=>"accounts","get_transactions"=>"transactions","prepare_transfer"=>"drafts",_ when LocalAutomation.ToolNames.Contains(tool)=>"analysis",_=>throw new InvalidOperationException("Unbekannter Befehl.")};
-    internal static string[] Tools(AutomationClient client)=>LocalAutomation.ToolNames.Append("prepare_transfer").Where(t=>client.Scopes.Contains(Scope(t))).ToArray();
+    internal static string[] Tools(AutomationClient client)=>LocalAutomation.ToolNames.Append("prepare_transfer").Where(t=>Allows(client,t)).ToArray();
+    static bool Allows(AutomationClient client,string tool)=>client.Scopes.Contains(Scope(tool))&&
+        (tool!="get_overview"||client.Scopes.Contains("accounts"));
+
     internal static BankData Restrict(BankData data,AutomationClient client,string tool,JsonObject args){
-        if(!client.Scopes.Contains(Scope(tool)))throw new InvalidOperationException("Dieser Bereich ist nicht freigegeben.");
+        if(!Allows(client,tool))throw new InvalidOperationException("Dieser Bereich ist nicht freigegeben.");
         var accounts=data.Accounts.Where(a=>client.Accounts.Contains(a.Id)).ToList();string? requested=args["account_id"]?.GetValue<string>();
         if(requested!=null&&!accounts.Any(a=>a.Id==requested))throw new InvalidOperationException("Konto nicht freigegeben.");
         var allowed=accounts.Select(a=>a.Id).ToHashSet();

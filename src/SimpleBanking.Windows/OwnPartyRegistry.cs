@@ -25,8 +25,8 @@ internal static class OwnPartyRegistry
         string iban=BankingRules.NormalizeIban(entry.CounterpartyIban);
         if(iban.Length>0)return accounts.FirstOrDefault(account=>account.Id!=entry.AccountId&&BankingRules.NormalizeIban(account.Iban)==iban);
         if(BicPrefix(entry.CounterpartyBic) is not {} prefix||!Contains(accounts,party,null))return null;
-        var candidates=accounts.Where(account=>account.Id!=entry.AccountId&&account.InstitutionBics?.Contains(prefix)==true).Take(2).ToArray();
-        return candidates.Length==1?candidates[0]:null;
+        var candidates=accounts.Where(account=>account.InstitutionBics?.Contains(prefix)==true).Take(2).ToArray();
+        return candidates.Length==1&&candidates[0].Id!=entry.AccountId?candidates[0]:null;
     }
 
     static readonly Dictionary<string,string> Institutions = new()

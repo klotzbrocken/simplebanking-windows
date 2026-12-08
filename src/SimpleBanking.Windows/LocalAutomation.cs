@@ -11,12 +11,12 @@ internal static class LocalAutomation
     }
     internal static string ClientConfiguration(string executable,string token)=>JsonSerializer.Serialize(new{mcpServers=new{simplebanking=new{command=executable,args=new[]{"--mcp"},env=new Dictionary<string,string>{{"SIMPLEBANKING_TOKEN",token}}}}},new JsonSerializerOptions{WriteIndented=true});
     internal const string PipeName="simplebanking-windows-readonly-v1";
-    internal static readonly string[] ToolNames=["get_accounts","get_transactions","get_spending_summary","get_monthly_overview","get_categories","get_merchants","get_fixed_costs","get_subscriptions"];
+    internal static readonly string[] ToolNames=["get_accounts","get_overview","get_transactions","get_spending_summary","get_monthly_overview","get_categories","get_merchants","get_fixed_costs","get_subscriptions"];
     static JsonObject Schema(string name) {
         if(name=="prepare_transfer")return new(){["type"]="object",["properties"]=new JsonObject{["account_id"]=new JsonObject{["type"]="string"},["recipient"]=new JsonObject{["type"]="string"},["iban"]=new JsonObject{["type"]="string"},["amount"]=new JsonObject{["type"]="number"},["purpose"]=new JsonObject{["type"]="string"},["date"]=new JsonObject{["type"]="string"},["request_id"]=new JsonObject{["type"]="string"}},["required"]=new JsonArray("account_id","recipient","iban","amount","purpose","request_id"),["additionalProperties"]=false};
         var properties=new JsonObject{["account_id"]=new JsonObject{["type"]="string"},["currency"]=new JsonObject{["type"]="string"}};
         if(name=="get_subscriptions")properties["tab"]=new JsonObject{["type"]="string"};
-        if(name is not ("get_fixed_costs" or "get_subscriptions")) {
+        if(name is not ("get_overview" or "get_fixed_costs" or "get_subscriptions")) {
             foreach(var field in new[]{"category","search","date_from","date_to"})properties[field]=new JsonObject{["type"]="string"};
             foreach(var field in new[]{"days","offset","limit"})properties[field]=new JsonObject{["type"]="integer"};
             foreach(var field in new[]{"min_amount","max_amount"})properties[field]=new JsonObject{["type"]="number"};
@@ -25,6 +25,8 @@ internal static class LocalAutomation
     }
     static string Description(string name)=>name switch {
         "prepare_transfer"=>"Create a pending EUR transfer proposal. Requires drafts permission and an allowed source account. User must approve the draft inside the app, then separately review/send it via simplesend. Never executes a payment. Reuse request_id only for the identical proposal.",
+        "get_overview"=>"Read bank balances, current calendar month income and spending by category, and outstanding fixed costs from the app cache. No bank refresh.",
+        "get_transactions"=>"Read transactions from the app cache. No bank refresh.",
         "get_fixed_costs"=>"Read-only: unpaid fixed costs in each account's current salary cycle, using the same calculation and exclusions as the app. Includes calculation time and last balance retrieval time; no bank refresh.",
         "get_subscriptions"=>"Read-only: subscriptions from stored booked history, using the app detector and user assignments/exclusions. Includes calculation time and last balance retrieval time; no bank refresh.",
         _=>"Read-only banking query: "+name
@@ -37,6 +39,7 @@ internal static class LocalAutomation
         string? account=args["account_id"]?.GetValue<string>();
         var today=DateOnly.FromDateTime(DateTime.Today);
         if(name is "get_fixed_costs" or "get_subscriptions")return AnalysisQuery(data,name,args,preferences??new(),today);
+        if(name=="get_overview")return Overview(data,args,preferences??new(),today);
         var from=args["date_from"] is {} start?DateOnly.ParseExact(start.GetValue<string>(),"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture):today.AddDays(1-days);
         var to=args["date_to"] is {} finish?DateOnly.ParseExact(finish.GetValue<string>(),"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture):today;
         if(from>to)throw new InvalidDataException("Ungültiger Zeitraum");
@@ -58,6 +61,43 @@ internal static class LocalAutomation
             _=>throw new InvalidOperationException("Unbekannter Nur-Lese-Befehl")
         };
     }
+    static object Overview(BankData data, JsonObject args, AppPreferences preferences, DateOnly today)
+    {
+        if (args.Any(p => p.Key is not ("account_id" or "currency")))
+            throw new InvalidDataException("Ungültiger Übersichtsfilter.");
+        string? account = args["account_id"]?.GetValue<string>();
+        string? currency = args["currency"]?.GetValue<string>();
+        var accounts = data.Accounts.Where(a => (account == null || a.Id == account) &&
+            (currency == null || a.Currency == currency)).ToArray();
+        var ids = accounts.Select(a => a.Id).ToHashSet();
+        var monthStart = new DateOnly(today.Year, today.Month, 1);
+        var rows = data.Entries.Where(e => ids.Contains(e.AccountId) && !e.Pending &&
+            e.Date >= monthStart && e.Date <= today).ToLookup(e => e.Currency);
+        return new
+        {
+            month_start = monthStart,
+            accounts = accounts.Select(a => new
+            {
+                account_id = a.Id, name = a.Name, currency = a.Currency,
+                balance = a.BalanceKnown ? (decimal?)a.Balance : null, last_refresh = a.BalanceFetchedAt
+            }).ToArray(),
+            total_balance = accounts.Where(a => a.BalanceKnown).GroupBy(a => a.Currency)
+                .ToDictionary(g => g.Key, g => g.Sum(a => a.Balance)),
+            accounts_without_bank_balance = accounts.Where(a => !a.BalanceKnown).Select(a => a.Id).ToArray(),
+            month = accounts.Select(a => a.Currency).Distinct().Order().Select(code => new
+            {
+                currency = code,
+                income = rows[code].Where(e => e.Amount > 0).Sum(e => e.Amount),
+                expenses = rows[code].Where(e => e.Amount < 0).Sum(e => -e.Amount),
+                top_categories = rows[code].Where(e => e.Amount < 0)
+                    .GroupBy(e => BookingCategories.Display(data, e.Category))
+                    .Select(g => new { category = g.Key, total = g.Sum(e => -e.Amount) })
+                    .OrderByDescending(g => g.total).ThenBy(g => g.category).Take(5).ToArray()
+            }).ToArray(),
+            fixed_costs = AnalysisQuery(data, "get_fixed_costs", args, preferences, today)
+        };
+    }
+
     static object AnalysisQuery(BankData data,string name,JsonObject args,AppPreferences preferences,DateOnly today) {
         if(args.Any(p=>p.Key is not ("account_id" or "currency")&&(name!="get_subscriptions"||p.Key!="tab")))
             throw new InvalidDataException("Ungültiger Auswertungsfilter.");

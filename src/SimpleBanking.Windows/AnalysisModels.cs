@@ -57,7 +57,7 @@ internal static class Subscriptions
     }
     internal static List<Subscription> Detect(IEnumerable<Entry> source,string? bankName=null,IReadOnlyList<AssignmentRule>? rules=null,IReadOnlyDictionary<string,string>? assignments=null) {
         var list=source.Where(e=>!e.Pending&&e.Date<=DateOnly.FromDateTime(DateTime.Today)&&e.Amount<0&&
-            (e.MerchantSource is "own_account" or "own_external" or "own_external_expense"||!new[]{"erstattung","rückzahlung","retoure","umbuchung","übertrag auf konto"}.Any(e.Purpose.ToLowerInvariant().Contains))).ToList();
+            (e.MerchantSource is "own_account" or "own_external" or "own_external_expense"||!new[]{"erstattung","retoure","umbuchung","übertrag auf konto"}.Any(e.Purpose.ToLowerInvariant().Contains))).ToList();
         string Group(Entry e){
             if(RecurringCosts.BankFee(e,bankName))return "Bankgebühren";
             return RecurringEvidence.Key(e,RecurringCosts.Merchant(e));
@@ -87,8 +87,9 @@ internal static class Subscriptions
                 interval is >=350 and <=380?PaymentFrequency.Yearly:PaymentFrequency.Irregular;
             string? action=RecurringAssignmentKeys.Find(assignments,rows[0].AccountId,group.Key)??AssignmentRules.Sorted(rules??[]).FirstOrDefault(r=>r.Recurring!=null&&rows.Any(e=>AssignmentRules.Matches(r,e,cadence)))?.Recurring;
             if(action=="Ausschließen")continue;
-            if(Regex.IsMatch(name+" "+rows[^1].Purpose,@"\b(kreditrate|darlehensrate|tilgung|dkv|alteos)\b",RegexOptions.IgnoreCase))tab="Verbindlichkeiten";
+            if(Regex.IsMatch(name+" "+rows[^1].Purpose,@"\b(kreditrate|darlehensrate|tilgung|dkv|alteos|r(?:ü|ue)ckzahlung.*kredit)\b",RegexOptions.IgnoreCase))tab="Verbindlichkeiten";
             if(rows.Any(entry=>entry.MerchantSource is "own_account" or "own_external"))tab="Sparen";
+            if(Regex.IsMatch(rows[^1].Purpose,@"unterhalt(?!ung)",RegexOptions.IgnoreCase))tab="Verbindlichkeiten";
             if(rows.Any(entry=>entry.MerchantSource=="own_external_expense"))tab="Verbindlichkeiten";
             if(action!=null){tab=action;score=Math.Max(score,10);}
             var price=RecurringEvidence.CurrentPrice(rows);

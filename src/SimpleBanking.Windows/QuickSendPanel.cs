@@ -14,8 +14,8 @@ internal sealed class QuickSendPanel : TableLayoutPanel
     internal bool Busy {get;private set;}
     internal int PreferredHeight {get;private set;}=156;
     internal event Action? LayoutRequested;
-    readonly Func<TransferDraft,Task<string>> submit;
-    internal QuickSendPanel(MainWindow owner,Func<TransferDraft,Task<string>> submit){
+    readonly Func<TransferDraft,Action<string>,Task<string>> submit;
+    internal QuickSendPanel(MainWindow owner,Func<TransferDraft,Action<string>,Task<string>> submit){
         this.submit=submit;
         this.owner=owner;ColumnCount=2;RowCount=4;Padding=new Padding(12,8,12,8);Height=156;BackColor=Color.White;
         ColumnStyles.Add(new ColumnStyle(SizeType.Percent,62));ColumnStyles.Add(new ColumnStyle(SizeType.Percent,38));
@@ -46,7 +46,7 @@ internal sealed class QuickSendPanel : TableLayoutPanel
         send.Click+=async(_,_)=>{
             if(Busy||owner.QuickSendAccountId!=draft.AccountId)return;
             Busy=true;send.Enabled=false;back.Text="Warten beenden";summary.Text="Bankfreigabe wird vorbereitet …\n"+draft.Name+" · "+UiFormat.Money(draft.Amount,"EUR");
-            string result;try{result=await submit(draft);}catch(Exception){result="Ausgang nicht bestätigt. Zahlungsjournal und Bank prüfen, bevor erneut gesendet wird.";}finally{Busy=false;}
+            string result;try{result=await submit(draft,message=>{if(!IsDisposed&&confirmation!=null){summary.Text=message;Fit();}});}catch(Exception){result="Ausgang nicht bestätigt. Zahlungsjournal und Bank prüfen, bevor erneut gesendet wird.";}finally{Busy=false;}
             if(IsDisposed||confirmation==null)return;
             summary.Text=result;actions.Controls.Remove(send);send.Dispose();back.Text="Schließen";back.Click+=(_,_)=>{recipient.Text="";iban.Clear();purpose.Clear();amount.Value=0;};Fit();
         };
@@ -66,5 +66,5 @@ internal sealed partial class MainWindow
     internal bool QuickSendDemo=>demo;
     internal string QuickSendSourceName=>SelectedAccount?.Name??"";
     internal void CancelQuickSend()=>bankCancellation?.Cancel();
-    internal Task<string> ReviewQuickSend(TransferDraft draft)=>QuickSendAccountId!=draft.AccountId?Task.FromResult("Nicht gesendet: Quellkonto wurde geändert."):SubmitPayment(draft,true);
+    internal Task<string> ReviewQuickSend(TransferDraft draft,Action<string> progress)=>QuickSendAccountId!=draft.AccountId?Task.FromResult("Nicht gesendet: Quellkonto wurde geändert."):SubmitPayment(draft,true,progress);
 }

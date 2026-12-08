@@ -76,7 +76,7 @@ internal sealed partial class MainWindow
 {
     async void ImportStatements(){
         if(!RequireUnlocked()||SelectedAccount is not {} account)return;
-        using var dialog=new OpenFileDialog{Filter="Kontoauszüge|*.xml;*.ofx;*.qfx;*.csv|CAMT 053|*.xml|OFX / QFX|*.ofx;*.qfx|Bank-CSV|*.csv",Multiselect=false};if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+        using var dialog=new OpenFileDialog{Title="Umsätze importieren",Filter="Kontoauszüge|*.xml;*.ofx;*.qfx;*.csv|CAMT 053|*.xml|OFX / QFX|*.ofx;*.qfx|Bank-CSV|*.csv",Multiselect=false};if(dialog.ShowDialog(this)!=DialogResult.OK)return;
         try{
             string extension=Path.GetExtension(dialog.FileName).ToLowerInvariant();
             string text=extension==".csv"?BankCsvImport.Read(dialog.FileName):File.ReadAllText(dialog.FileName);

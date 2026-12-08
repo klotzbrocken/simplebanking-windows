@@ -93,13 +93,23 @@ internal sealed partial class MainWindow
             bool hasNewBookings=entries.Any(e=>!previous.ContainsKey(e.Id));
             var connectionIndex=data.Connections.FindIndex(c=>c.Id==connection.Id);
             var oldConnection=data.Connections[connectionIndex];
+            var priorDebitState = data.DirectDebitStates.GetValueOrDefault(account.Id);
+            var (debitState, debitAlerts) = DirectDebitWatch.Check(entries, priorDebitState,
+                data.DirectDebitVigilantUntil > DateTimeOffset.UtcNow, to);
             try {
                 data.Entries=refreshed.Entries;data.UnmatchedEnrichments=refreshed.Unmatched;
                 data.Accounts[index]=OwnPartyRegistry.Learn(oldAccount,tx);
                 ApplyAnalysisRules(new HashSet<string>{account.Id},true);
-                data.Connections[connectionIndex]=connection with{ApprovalRequired=false};Save();
-            } catch {data.Entries=oldEntries;data.UnmatchedEnrichments=oldUnmatched;data.RecurringAssignments=oldAssignments;data.Accounts[index]=oldAccount;data.Connections[connectionIndex]=oldConnection;throw;}
-            Populate(); if(hasNewBookings)NewBookings?.Invoke(); status.Text = "Aktualisiert · " + DateTime.Now.ToString("g") + ".";
+                data.Connections[connectionIndex]=connection with{ApprovalRequired=false};
+                data.DirectDebitStates[account.Id]=debitState;
+                Save();
+            } catch {
+                if (priorDebitState == null) data.DirectDebitStates.Remove(account.Id);
+                else data.DirectDebitStates[account.Id] = priorDebitState;
+                data.Entries=oldEntries;data.UnmatchedEnrichments=oldUnmatched;data.RecurringAssignments=oldAssignments;data.Accounts[index]=oldAccount;data.Connections[connectionIndex]=oldConnection;throw;}
+            Populate(); if(hasNewBookings)NewBookings?.Invoke();
+            if (data.DirectDebitWatchEnabled && debitAlerts.Count > 0) DirectDebitsDetected?.Invoke(debitAlerts);
+            status.Text = "Aktualisiert · " + DateTime.Now.ToString("g") + ".";
             categorizeIds=entries.Where(e=>!previous.ContainsKey(e.Id)).Select(e=>e.Id).ToHashSet();
         }
         catch (BankApprovalRequiredException) {

@@ -20,13 +20,16 @@ internal sealed class HeaderIcon : Button
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaintBackground(e);
         var g=e.Graphics;float extent=symbol is "subtitle" or "metrics" or "daily" or "bankfees"?18:28;g.ScaleTransform(Width/extent,Height/extent);g.SmoothingMode=SmoothingMode.AntiAlias;
-        if(TextMode){string text=symbol switch{"dashboard"=>"AUSW","inbox"=>"INBOX","send"=>"SEND","search"=>"SU","filter"=>"FIL","categories"=>"KAT","pin"=>"PIN","all"=>"ALLE","refresh"=>"NEU","settings"=>"SET","close"=>"X","copy"=>"KOP","read"=>"LES","bell"=>"ERR","minimize"=>"—","subtitle"=>"TXT","metrics"=>"SUM","daily"=>"TAG","bankfees"=>"GEB",_=>"…"};using var font=new Font("Consolas",symbol=="inbox"?7:8,FontStyle.Bold,GraphicsUnit.Pixel);TextRenderer.DrawText(g,text,font,new Rectangle(0,0,(int)extent,(int)extent),Tint??Color.Blue,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);return;}
+        if(TextMode){string text=symbol switch{"dashboard"=>"AUSW","inbox"=>"INBOX","send"=>"SEND","list"=>"UMS","search"=>"SU","filter"=>"FIL","categories"=>"KAT","pin"=>"PIN","all"=>"ALLE","refresh"=>"NEU","settings"=>"SET","close"=>"X","copy"=>"KOP","read"=>"LES","bell"=>"ERR","minimize"=>"—","subtitle"=>"TXT","metrics"=>"SUM","daily"=>"TAG","bankfees"=>"GEB",_=>"…"};using var font=new Font("Consolas",symbol=="inbox"?7:8,FontStyle.Bold,GraphicsUnit.Pixel);TextRenderer.DrawText(g,text,font,new Rectangle(0,0,(int)extent,(int)extent),Tint??Color.Blue,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);return;}
         using var pen=new Pen(active?.Invoke()==true?ExportDesign.Accent:Tint??Color.FromArgb(110,110,115),1.5f);
         switch(symbol) {
             case "dashboard":g.DrawRectangle(pen,5,5,7,7);g.DrawRectangle(pen,16,5,7,7);g.DrawRectangle(pen,5,16,7,7);g.DrawRectangle(pen,16,16,7,7);break;
             case "minimize":g.DrawLine(pen,7,18,21,18);break;
             case "bell":
             case "inbox":g.DrawArc(pen,8,5,12,16,180,180);g.DrawLines(pen,new Point[]{new(8,13),new(7,20),new(21,20),new(20,13)});g.DrawArc(pen,11,20,6,5,0,180);break;
+            case "list":
+                foreach(int y in new[]{7,14,21}){g.DrawLine(pen,5,y,7,y);g.DrawLine(pen,10,y,23,y);}
+                break;
             case "send":g.DrawPolygon(pen,new Point[]{new(4,5),new(24,14),new(4,23),new(8,14)});g.DrawLine(pen,8,14,23,14);break;
             case "pin":g.DrawPolygon(pen,new Point[]{new(9,4),new(19,4),new(17,12),new(21,17),new(7,17),new(11,12)});g.DrawLine(pen,14,17,14,25);break;
             case "subtitle":g.DrawLine(pen,2,4,15,4);g.DrawLine(pen,2,8,12,8);g.DrawLine(pen,2,12,15,12);break;

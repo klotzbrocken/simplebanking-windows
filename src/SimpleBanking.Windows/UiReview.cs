@@ -226,9 +226,22 @@ internal static class UiReview
         Capture(flyout,"quick-send-result");main.SelectFlyoutAccount(1);
         if(Descendants(quick).OfType<TextBox>().Any(t=>t.AccessibleName is "Empfänger" or "IBAN" or "Verwendungszweck"&&t.Text.Length>0))throw new InvalidOperationException("Quick Send retained another account's recipient.");
         main.SelectAllAccounts();if(Descendants(flyout).OfType<QuickSendPanel>().Any())throw new InvalidOperationException("Quick Send remains available without a single source account.");main.SelectFlyoutAccount(0);
-        var footer=main.Controls.Find("TransactionFooter",true).Single();
-        foreach(var icon in Descendants(footer).OfType<HeaderIcon>())if(icon.Width!=24||icon.Height!=24||icon.Right>icon.Parent!.ClientSize.Width)throw new InvalidOperationException("Footer icons must stay visible at search/filter size.");
-        foreach(string action in new[]{"Dashboard","Attention Inbox","Weitere Aktionen","Geld senden"})if(!Descendants(footer).Any(c=>c.AccessibleName==action))throw new InvalidOperationException("Missing footer action: "+action);
+        main.Show();Application.DoEvents();
+        var commands=main.Controls.Find("TransactionCommands",true).Single();
+        foreach(string action in new[]{"Suchen","Filter einblenden","Dashboard","Attention Inbox","Weitere Aktionen","Geld senden","Aktualisieren"})
+        {
+            var command=Descendants(commands).Single(c=>c.AccessibleName==action);
+            if(!command.Visible||command.Right>commands.ClientSize.Width)
+                throw new InvalidOperationException("Command unavailable at compact width: "+action);
+        }
+        var settingsCommand=Descendants(commands).OfType<Button>().Single(b=>b.Text=="Einstellungen");
+        if(settingsCommand.Visible)throw new InvalidOperationException("Compact command bar did not move settings to overflow.");
+        Capture(main,"commands-compact");
+        main.ToggleWindowWidth();main.Show();Application.DoEvents();
+        if(!settingsCommand.Visible||settingsCommand.Right>commands.ClientSize.Width)
+            throw new InvalidOperationException("Wide command bar did not show settings.");
+        Capture(main,"commands-wide");
+        main.ToggleWindowWidth();
         using(var panelCard=new BalanceCard(main,false){Size=new Size(348,140)})
         using(var trayCard=new BalanceCard(main,true){Size=new Size(348,140)}) {
             int panelMode=main.Preferences.PanelSubtitleStyle,flyoutMode=main.Preferences.FlyoutSubtitleStyle;
@@ -268,6 +281,7 @@ internal static class UiReview
         using(var assistant=new RuleAssistant(main,main.AnalysisSnapshot()))Capture(assistant,"rule-assistant");
         void Modal(Action open,string title,string filename){using var timer=new System.Windows.Forms.Timer{Interval=100};bool captured=false;timer.Tick+=(_,_)=>{var form=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text==title);if(form==null)return;timer.Stop();Capture(form,filename);captured=true;form.Close();};timer.Start();open();timer.Stop();if(!captured)throw new InvalidOperationException("Modal review not captured: "+title);}
         Modal(main.OpenAttentionInbox,"Attention Inbox","attention-inbox");
+        Modal(main.OpenDirectDebits,"Lastschriften","lastschriften");
         Modal(main.OpenPayments,"simplesend · Demo-Journal","payment-journal");
         Modal(main.OpenPaymentTemplates,"simplesend · Vorlagen","payment-templates");
         using(var merchantEditor=new MerchantRuleEditor(new("review",true,100,"Empfänger","Enthält","rewe","Mein Supermarkt"),DemoData.Create().Entries))Capture(merchantEditor,"merchant-rule-editor");

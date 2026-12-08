@@ -112,8 +112,9 @@ internal static class BalanceCardViews
             return;
         }
         bool showLabels=area.Width>=210&&area.Height>=46;
-        string amount=UiFormat.Money(outstanding,currency)+" offen";
-        graphics.DrawString(showLabels?"Bis zum Geldeingang · "+amount:"Bis zum Geldeingang",font,ink,area.X,area.Y);
+        string amount=UiFormat.Money(Math.Abs(outstanding),currency);
+        string title=$"Bis {end:dd.MM.} offen";
+        graphics.DrawString(showLabels?title+" · "+amount:title,font,ink,area.X,area.Y);
         if(!showLabels)graphics.DrawString(amount,font,ink,area.X,area.Y+13);
         using var line=new Pen(theme.Secondary);
         float axis=area.Bottom-17;

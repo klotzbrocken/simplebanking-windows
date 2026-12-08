@@ -44,7 +44,7 @@ internal static class SelfTests
             catch (Exception e) { failed++; results.Add(new { name, passed = false, error = e.GetType().Name + ": " + e.Message }); }
         }
         static void Check(bool condition) { if (!condition) throw new Exception("Assertion failed"); }
-        NovemberRegressionTests.Register(Test);MacUpdateTests.Register(Test);PriorityOneTests.Register(Test);
+        NovemberRegressionTests.Register(Test);MacUpdateTests.Register(Test);Mac250Tests.Register(Test);PriorityOneTests.Register(Test);
         Test("Recurring series ignore one-off purchases and extend only a confirmed price change",()=>
         {
             Entry Row(int month,int day,decimal amount)=>new($"{month}/{day}/{amount}", "a",new(2026,month,day),-amount,"EUR","Anbieter","","");
