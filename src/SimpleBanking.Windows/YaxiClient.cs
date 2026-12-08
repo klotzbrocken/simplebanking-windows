@@ -159,15 +159,23 @@ internal static class LocalTicketMaker
     }
 }
 
+internal sealed class ApprovalTimedOutException : TimeoutException;
+
 public sealed record BankReply(bool Canceled, string? Value = null);
 public sealed class BankFlow
 {
     readonly Func<JsonObject,CancellationToken,Task<JsonObject>> call;
+    readonly Func<TimeSpan,CancellationToken,Task> wait;
     public BankFlow(YaxiClient client):this(client.CallAsync) {}
-    internal BankFlow(Func<JsonObject,CancellationToken,Task<JsonObject>> call) => this.call=call;
+    internal BankFlow(Func<JsonObject,CancellationToken,Task<JsonObject>> call,
+        Func<TimeSpan,CancellationToken,Task>? wait=null)
+    {
+        this.call=call;
+        this.wait=wait??Task.Delay;
+    }
     // The UI must explicitly handle every confirmation, including VoP and account selection.
     public async Task<JsonObject> RunAsync(JsonObject start, string service,
-        Func<JsonObject, Task<BankReply>> prompt, CancellationToken cancellation, bool allowInteractive = true)
+        Func<JsonObject, Task<BankReply>> prompt, CancellationToken cancellation, bool allowInteractive = true, Action<string>? approvalProgress = null)
     {
         var ticket = start["ticket"]?.GetValue<string>() ?? throw new ArgumentException("Ticket missing");
         var result = await call(start, cancellation);
@@ -184,6 +192,13 @@ public sealed class BankFlow
             }
             if (kind is not ("dialog" or "redirect" or "redirectHandle")) throw new YaxiException("Protocol", "Unbekannte Bankantwort.");
             BankReadAccess.RequireInteractive(allowInteractive);
+            if (service == "Transfer" && PollDelay(result) != null)
+            {
+                approvalProgress?.Invoke(result["message"]?.GetValue<string>() ??
+                    "Bitte bestätige die Überweisung in deiner Banking- oder TAN-App.");
+                result = await PollTransfer(ticket, result, cancellation);
+                continue;
+            }
             var answer = await prompt(result);
             if (answer.Canceled) throw new OperationCanceledException("Bankfreigabe abgebrochen.");
             var input = result["input"];
@@ -194,5 +209,39 @@ public sealed class BankFlow
                 ["ticket"] = ticket, ["context"] = context, ["input"] = answer.Value ?? "" }, cancellation);
         }
         throw new TimeoutException("Zu viele Freigabeschritte. Bitte Bankstatus prüfen.");
+    }
+
+    static uint? PollDelay(JsonObject response) =>
+        response["kind"]?.GetValue<string>() == "dialog" &&
+        response["input"]?["kind"]?.GetValue<string>() == "confirmation"
+            ? response["input"]?["pollingDelaySecs"]?.GetValue<uint>()
+            : null;
+
+    async Task<JsonObject> PollTransfer(string ticket, JsonObject result, CancellationToken cancellation)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(11));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellation);
+        while (PollDelay(result) is {} delay)
+        {
+            // A timeout while waiting follows a confirmed pending response.
+            // A failure during the request itself leaves the outcome unknown.
+            try
+            {
+                await wait(TimeSpan.FromSeconds(Math.Clamp(delay, 1u, 660u)), linked.Token);
+                linked.Token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellation.IsCancellationRequested)
+            {
+                throw new ApprovalTimedOutException();
+            }
+            var context = result["input"]?["context"]?.DeepClone()
+                ?? throw new YaxiException("Protocol", "Freigabekontext fehlt.");
+            result = await call(new JsonObject
+            {
+                ["op"] = "confirm", ["service"] = "Transfer", ["ticket"] = ticket,
+                ["context"] = context
+            }, linked.Token);
+        }
+        return result;
     }
 }

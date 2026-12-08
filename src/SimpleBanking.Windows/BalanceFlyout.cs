@@ -8,6 +8,7 @@ internal sealed class BalanceFlyout : Form
     readonly BalanceCard card;
     readonly AccountStrip slots = new();
     readonly HeaderIcon send;
+    readonly HeaderIcon transactions;
     readonly HeaderIcon pin;
     readonly HeaderIcon closeWidget;
     readonly Button update;
@@ -33,6 +34,8 @@ internal sealed class BalanceFlyout : Form
         Controls.Add(update);
         update.BringToFront();
         send=new HeaderIcon("send","Geld senden",ToggleQuickSend);pin=new HeaderIcon("pin","Im Vordergrund halten",()=>SetPinned(!IsPinned),()=>IsPinned);Controls.Add(send);Controls.Add(pin);pin.BringToFront();
+        transactions=new HeaderIcon("list","Umsätze",()=>{if(!IsPinned)Hide();owner.OpenMainWindow();});
+        Controls.Add(transactions);transactions.BringToFront();
         closeWidget=new HeaderIcon("close","Widget schließen",CloseWidget){Visible=false};Controls.Add(closeWidget);closeWidget.BringToFront();
         hoverTimer.Tick+=(_,_)=>{if(Visible&&IsPinned)SetWidgetHover(RectangleToScreen(ClientRectangle).Contains(Cursor.Position));};
         VisibleChanged+=(_,_)=>{if(Visible){SetWidgetHover(RectangleToScreen(ClientRectangle).Contains(Cursor.Position));hoverTimer.Start();}else hoverTimer.Stop();};
@@ -67,7 +70,7 @@ internal sealed class BalanceFlyout : Form
         if (disposing) { hoverTimer.Dispose();owner.BalanceChanged -= RefreshCards;ContextMenuStrip?.Dispose(); }
         base.Dispose(disposing);
     }
-    internal void ToggleQuickSend(){if(owner.QuickSendAccountId==null||quickSend?.Busy==true)return;if(quickSend!=null){quickSend.Dispose();quickSend=null;}else{quickSend=new QuickSendPanel(owner,async draft=>{bool top=TopMost;TopMost=false;try{return await owner.ReviewQuickSend(draft);}finally{if(!IsDisposed)TopMost=top;}});quickSend.LayoutRequested+=RefreshCards;Controls.Add(quickSend);}RefreshCards();}
+    internal void ToggleQuickSend(){if(owner.QuickSendAccountId==null||quickSend?.Busy==true)return;if(quickSend!=null){quickSend.Dispose();quickSend=null;}else{quickSend=new QuickSendPanel(owner,async (draft,progress)=>{bool top=TopMost;TopMost=false;try{return await owner.ReviewQuickSend(draft,progress);}finally{if(!IsDisposed)TopMost=top;}});quickSend.LayoutRequested+=RefreshCards;Controls.Add(quickSend);}RefreshCards();}
     internal void ShowAtTray()
     {
         if(IsPinned){RefreshCards();Show();Activate();return;}
@@ -102,8 +105,11 @@ internal sealed class BalanceFlyout : Form
         int offset=release==null?0:(int)(28*scale);
         if(offset>0)update.Height=offset;
         int oldBottom=Bottom;Height=offset+(int)((178+(quickSend?.PreferredHeight??0))*scale);if(Visible&&!IsPinned)Top=Math.Max(Screen.FromPoint(Location).WorkingArea.Top,oldBottom-Height);if(quickSend!=null){quickSend.SetBounds(0,offset+(int)(178*scale),ClientSize.Width,(int)(quickSend.PreferredHeight*scale));quickSend.RefreshAccount();}slots.Visible=accounts.Count>1;
-        slots.SetBounds((int)(12*scale),offset+(int)(140*scale),ClientSize.Width-(int)((IsPinned?126:96)*scale),(int)(38*scale));
+        slots.SetBounds((int)(12*scale),offset+(int)(140*scale),ClientSize.Width-(int)((IsPinned?158:128)*scale),(int)(38*scale));
         send.SetBounds(ClientSize.Width-(int)(40*scale),offset+(int)(143*scale),(int)(28*scale),(int)(28*scale));send.Enabled=!owner.IsLocked;pin.SetBounds(ClientSize.Width-(int)(74*scale),offset+(int)(143*scale),(int)(28*scale),(int)(28*scale));
+        transactions.Tint=owner.Theme.Secondary;transactions.TextMode=!owner.Theme.GlyphControls;
+        transactions.Visible=quickSend==null;transactions.Enabled=!owner.IsLocked;
+        transactions.SetBounds(ClientSize.Width-(int)((IsPinned?138:106)*scale),offset+(int)(143*scale),(int)(28*scale),(int)(28*scale));
         closeWidget.Tint=owner.Theme.Secondary;closeWidget.TextMode=!owner.Theme.GlyphControls;
         closeWidget.SetBounds(ClientSize.Width-(int)(106*scale),offset+(int)(143*scale),(int)(28*scale),(int)(28*scale));closeWidget.Visible=IsPinned;closeWidget.Enabled=quickSend?.Busy!=true;
         card.Height=(int)(140*scale);card.RefreshCard();

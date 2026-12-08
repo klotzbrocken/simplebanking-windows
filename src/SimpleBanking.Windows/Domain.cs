@@ -18,6 +18,10 @@ public sealed record BookingAttachment(string Id,string Name,byte[] Content);
 public sealed record TransferDraft(string AccountId, string Name, string Iban, decimal Amount, string Purpose, DateOnly? Date = null, string? RoundupId = null,bool InstantOnly=false);
 public sealed class BankData
 {
+    public Dictionary<string,DirectDebitState> DirectDebitStates { get; set; } = new();
+    public bool DirectDebitWatchEnabled { get; set; } = true;
+    public DateTimeOffset? DirectDebitVigilantUntil { get; set; }
+    public HashSet<string> ReviewedDirectDebitCreditors { get; set; } = [];
     public TodoConnection ToDo {get;set;}=new();
     public List<AutomationClient> AutomationClients {get;set;}=[];
     public List<AutomationDraft> AutomationDrafts {get;set;}=[];

@@ -10,6 +10,10 @@ internal sealed partial class DashboardWindow : Form
     readonly MainWindow owner;
     readonly FlowLayoutPanel tabs=new(){Dock=DockStyle.Top,Height=50,Padding=new Padding(16,10,16,0),WrapContents=false};
     readonly Panel page=new(){Dock=DockStyle.Fill,Padding=new Padding(20)};
+    readonly Label footer=new(){
+        Name="DashboardFooter", Dock=DockStyle.Bottom, Height=29,
+        Padding=new Padding(16,0,16,0), TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true
+    };
     AnalysisSnapshot snapshot;
     readonly List<Button> tabButtons=[];
     int active,period=2;
@@ -22,16 +26,22 @@ internal sealed partial class DashboardWindow : Form
         foreach(var (name,index) in new[]{("Übersicht",0),("Abos & Verträge",1),("Kalender",2),("Geld-Alter",3),("Regeln",4),("Fixkosten",5)}) {
             int i=index;var button=ActionButton(name,()=>ShowTab(i));tabs.Controls.Add(button);tabButtons.Add(button);
         }
-        Controls.Add(page);Controls.Add(tabs);owner.BalanceChanged+=Reload;Disposed+=(_,_)=>owner.BalanceChanged-=Reload;ShowTab(tab);
+        Controls.Add(page);Controls.Add(footer);Controls.Add(tabs);owner.BalanceChanged+=Reload;Disposed+=(_,_)=>owner.BalanceChanged-=Reload;ShowTab(tab);
     }
     void Reload(){if(IsDisposed)return;if(owner.IsLocked){Close();return;}snapshot=owner.AnalysisSnapshot();ShowTab(active);}
     internal void ShowTab(int index) {
         active=index;page.SuspendLayout();foreach(Control c in page.Controls.Cast<Control>().ToArray())c.Dispose();
         foreach(var (b,i) in tabButtons.Select((b,i)=>(b,i)))b.BackColor=i==index?ThemePalette.Blend(ThemeStyling.Current.Accent,ThemeStyling.Current.Surface,.2):ThemeStyling.Current.Panel;
         Text="simplebanking · Dashboard · "+snapshot.Name;
+        var entries=index is 0 or 2 or 3
+            ? snapshot.Entries.Where(e=>Mmi.Kind(e)!="transfer").ToArray()
+            : snapshot.Entries;
+        int omitted=snapshot.Entries.Length-entries.Length;
+        footer.Text=snapshot.Mixed||omitted==0?"":omitted==1
+            ?"Ohne 1 Übertrag zwischen eigenen Konten":$"Ohne {omitted} Überträge zwischen eigenen Konten";
         if(snapshot.Mixed){page.Controls.Add(Label("Die Konten haben unterschiedliche Währungen. Bitte ein einzelnes Konto wählen.",14));page.ResumeLayout();return;}
-        switch(index){case 0:Overview();break;case 1:SubscriptionsPage();break;case 2:Calendar(snapshot.Entries);break;case 3:Age();break;case 4:Rules();break;case 5:FixedCostsPage();break;}
-        ThemeStyling.Apply(this);page.ResumeLayout(true);
+        switch(index){case 0:Overview(entries);break;case 1:SubscriptionsPage();break;case 2:Calendar(entries);break;case 3:Age(entries);break;case 4:Rules();break;case 5:FixedCostsPage();break;}
+        ThemeStyling.Apply(this);footer.BackColor=ThemeStyling.Current.Panel;page.ResumeLayout(true);
     }
     internal void ShowSubscriptionMode(string value){mode=value;ShowTab(1);}
     internal void ShowFixedCosts(){ShowTab(5);}
@@ -41,15 +51,15 @@ internal sealed partial class DashboardWindow : Form
     FlowLayoutPanel Header(string title,string subtitle,Control? right=null){var h=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,WrapContents=true,Margin=Padding.Empty};var labels=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Margin=new Padding(0,0,20,12)};labels.Controls.Add(Label(title,20,true));labels.Controls.Add(Label(subtitle,12));h.Controls.Add(labels);if(right!=null)h.Controls.Add(right);return h;}
     List<Subscription> Candidates()=>snapshot.Accounts.SelectMany(a=>Subscriptions.ForAccount(snapshot.Entries,a,
         owner.CalculateRecurring(snapshot.Entries,a,DateOnly.FromDateTime(DateTime.Today)),owner.AnalysisRules,owner.AnalysisAssignments)).ToList();
-    void Overview(){
-        var selector=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=180};selector.Items.AddRange(["Dieser Monat","3 Monate","Max"]);selector.SelectedIndex=period;selector.SelectedIndexChanged+=(_,_)=>{period=selector.SelectedIndex;ShowTab(0);};
+    void Overview(Entry[] entries){
+        var selector=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=180};selector.Items.AddRange(["1 Monat","3 Monate","Seit Jahresbeginn"]);selector.SelectedIndex=period;selector.SelectedIndexChanged+=(_,_)=>{period=selector.SelectedIndex;ShowTab(0);};
         var header=Header("Financial Health","Money Mass Index (MMI) · "+snapshot.Name,selector);
-        if(snapshot.Balance==null || snapshot.Entries.Length==0){page.Controls.Add(Label("Für diese Auswertung werden ein Kontostand und Umsätze benötigt."));page.Controls.Add(header);return;}
-        var metric=Mmi.Calculate(snapshot.Entries,snapshot.Balance.Value,period,DateOnly.FromDateTime(DateTime.Today),Candidates(),owner.Preferences.MmiIncludeSavings);
+        if(snapshot.Balance==null || snapshot.Accounts.Any(a=>!a.BalanceKnown) || snapshot.Entries.Length==0){page.Controls.Add(Label(snapshot.Balance==null||snapshot.Accounts.Any(a=>!a.BalanceKnown)?"Kontostand fehlt":"Für diese Auswertung werden Umsätze benötigt."));page.Controls.Add(header);return;}
+        var metric=Mmi.Calculate(entries,snapshot.Balance.Value,period,DateOnly.FromDateTime(DateTime.Today),Candidates(),owner.Preferences.MmiIncludeSavings);
         var display=new MmiView(metric,snapshot.Currency){Dock=DockStyle.Fill};page.Controls.Add(display);page.Controls.Add(header);
     }
     void SubscriptionsPage(){
-        var all=Candidates();var items=all.Where(s=>s.Tab==bucket).ToList();var bar=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,WrapContents=true};
+        var all=Candidates();var items=all.Where(s=>s.Tab==bucket).ToList();var bar=new FlowLayoutPanel{Dock=DockStyle.Top,Height=46,WrapContents=false,AutoScroll=true};
         foreach(var name in new[]{"Abos","Verträge","Sparen","Verbindlichkeiten"}){var b=ActionButton(name,()=>{bucket=name;ShowTab(1);});if(name==bucket)b.BackColor=ThemePalette.Blend(ThemeStyling.Current.Accent,ThemeStyling.Current.Surface,.2);bar.Controls.Add(b);}
         foreach(var name in new[]{"Kalender","Liste","Statistik"})bar.Controls.Add(ActionButton(name,()=>{mode=name;ShowTab(1);}));
         if(mode=="Kalender") {
@@ -87,15 +97,16 @@ internal sealed partial class DashboardWindow : Form
         int weeks=(((int)month.DayOfWeek+6)%7+DateTime.DaysInMonth(month.Year,month.Month)+6)/7;float scale=DeviceDpi/96f;
         var scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true};var grid=new TableLayoutPanel{Dock=DockStyle.Top,Height=(int)((24+weeks*54)*scale),ColumnCount=7,RowCount=weeks+1};for(int i=0;i<7;i++)grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/7));grid.RowStyles.Add(new RowStyle(SizeType.Absolute,24*scale));for(int i=0;i<weeks;i++)grid.RowStyles.Add(new RowStyle(SizeType.Absolute,54*scale));scroll.Controls.Add(grid);
         string[] days=["Mo","Di","Mi","Do","Fr","Sa","So"];for(int i=0;i<7;i++)grid.Controls.Add(Label(days[i],13,true),i,0);
-        var sums=entries.Where(e=>e.Date.Year==month.Year&&e.Date.Month==month.Month&&e.Amount<0).GroupBy(e=>e.Date.Day).ToDictionary(g=>g.Key,g=>-g.Sum(e=>e.Amount));decimal max=sums.Count>0?sums.Values.Max():0;int offset=((int)month.DayOfWeek+6)%7;
-        for(int day=1;day<=DateTime.DaysInMonth(month.Year,month.Month);day++){int d=day;decimal amount=sums.GetValueOrDefault(day);float t=max>0?(float)(amount/max):0;var b=new CalendarDay(day,entries.Where(e=>e.Date==new DateOnly(month.Year,month.Month,d)&&e.Amount<0).ToArray(),snapshot.Currency,()=>ShowDay(entries,new DateOnly(month.Year,month.Month,d)));b.Dock=DockStyle.Fill;b.BackColor=Color.FromArgb(255,(int)(249-100*t),(int)(246-105*t));int cell=offset+day-1;grid.Controls.Add(b,cell%7,cell/7+1);}
+        var daysWithExpenses=entries.Where(e=>e.Date.Year==month.Year&&e.Date.Month==month.Month&&e.Amount<0).ToLookup(e=>e.Date.Day);
+        var sums=daysWithExpenses.ToDictionary(g=>g.Key,g=>-g.Sum(e=>e.Amount));decimal max=sums.Count>0?sums.Values.Max():0;int offset=((int)month.DayOfWeek+6)%7;
+        for(int day=1;day<=DateTime.DaysInMonth(month.Year,month.Month);day++){int d=day;decimal amount=sums.GetValueOrDefault(day);float t=max>0?(float)(amount/max):0;var b=new CalendarDay(day,daysWithExpenses[day].ToArray(),snapshot.Currency,()=>ShowDay(entries,new DateOnly(month.Year,month.Month,d)));b.Dock=DockStyle.Fill;b.BackColor=Color.FromArgb(255,(int)(249-100*t),(int)(246-105*t));int cell=offset+day-1;grid.Controls.Add(b,cell%7,cell/7+1);}
         container.Controls.Add(scroll);container.Controls.Add(nav);
     }
     void ShowDay(Entry[] entries,DateOnly date){using var form=new Form{Text=date.ToString("dd.MM.yyyy"),ClientSize=new Size(600,380),StartPosition=FormStartPosition.CenterParent,Font=Font};var table=Table(["Händler","Betrag","Zweck"]);foreach(var e in entries.Where(e=>e.Date==date))table.Rows.Add(e.Merchant,UiFormat.Money(e.Amount,e.Currency),e.Purpose);form.Controls.Add(table);form.ShowDialog(this);}
-    void Age(){
+    void Age(Entry[] entries){
         var stack=Stack();var select=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=160};select.Items.AddRange(["letzte 10","letzte 25","letzte 50"]);select.SelectedIndex=0;stack.Controls.Add(Label("Money Age",20,true));stack.Controls.Add(Label("Wie alt ist das Geld, das du ausgibst?"));stack.Controls.Add(select);
         var result=Label("",32,true);var coverage=Label("",14);var explanation=Label("Das älteste Geld wird zuerst ausgegeben (FIFO).\nLücken in der Historie oder Dispo können Ausgaben teilweise ungedeckt lassen.");stack.Controls.Add(result);stack.Controls.Add(coverage);stack.Controls.Add(explanation);
-        void Update(){var age=MoneyAgeResult.Calculate(snapshot.Entries,new[]{10,25,50}[select.SelectedIndex]);result.Text=age.Days is {} d?d.ToString("N1")+" Tage · "+age.Band:"Noch keine gedeckten Ausgaben";coverage.Text=$"{age.Samples} Ausgaben im Fenster · {age.Total} insgesamt\n{age.Uncovered} teilweise oder vollständig ungedeckt"+(age.Previous is {} p?$"\nVorheriges Fenster: {p:N1} Tage · Veränderung: {age.Days-p:+0.0;-0.0;0} Tage":"")+(age.Minimum is {} min?$"\nSpanne: {min:N1} bis {age.Maximum:N1} Tage":"");}select.SelectedIndexChanged+=(_,_)=>Update();Update();
+        void Update(){var age=MoneyAgeResult.Calculate(entries,new[]{10,25,50}[select.SelectedIndex]);result.Text=age.Days is {} d?d.ToString("N1")+" Tage · "+age.Band:"Noch keine gedeckten Ausgaben";coverage.Text=$"{age.Samples} Ausgaben im Fenster · {age.Total} insgesamt\n{age.Uncovered} teilweise oder vollständig ungedeckt"+(age.Previous is {} p?$"\nVorheriges Fenster: {p:N1} Tage · Veränderung: {age.Days-p:+0.0;-0.0;0} Tage":"")+(age.Minimum is {} min?$"\nSpanne: {min:N1} bis {age.Maximum:N1} Tage":"");}select.SelectedIndexChanged+=(_,_)=>Update();Update();
     }
     void ShowAssignments(){
         using var dialog=new Form{Text="Eigene Regeln · Zuordnungen",ClientSize=new Size(660,430),Font=Font,StartPosition=FormStartPosition.CenterParent};
