@@ -54,7 +54,10 @@ internal sealed class BalanceCard : Control
         subtitle.SetSymbol(mode switch{1=>"metrics",2=>"daily",3=>"bankfees",_=>"subtitle"});
         AccessibleName=owner.IsLocked?"simplebanking gesperrt":"Kontostand";Invalidate();
     }
-    protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);surface?.Dispose();surface=null;}
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);surface?.Dispose();surface=null;
+    }
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
@@ -106,7 +109,9 @@ internal sealed class BalanceCard : Control
         int view=PrivacyHidden||owner.BalancesHidden?0:owner.CardView(flyout);
         bool ring=view==0&&(theme.HasRingImage||(theme.AccountRing&&owner.Preferences.MonthRingEnabled))&&!owner.IsLocked&&!(owner.BalancesHidden||PrivacyHidden)&&!aggregate&&account!=null&&!((account.BankName??account.Name).Contains("paypal",StringComparison.OrdinalIgnoreCase));
         float chartWidth=view==0?0:width*.46f;
-        float textWidth=width-32-(ring?84:chartWidth);
+        bool showCalendar=ring&&!flyout&&owner.IsWideWindow&&width>=540;
+        float calendarLeft=width*.44f;
+        float textWidth=showCalendar?calendarLeft-32:width-32-(ring?84:chartWidth);
         float size=38;
         while(size>23){using var candidate=theme.Font(size,true);if(g.MeasureString(amount,candidate).Width<=textWidth)break;size--;}
         using var amountFont=theme.Font(size,true);using var amountInk=new SolidBrush(presentation.Ink);
@@ -123,6 +128,8 @@ internal sealed class BalanceCard : Control
             float left=aggregate?16:40;
             g.DrawString(theme.Text(text),detailFont,detailInk,new RectangleF(left,102,width-left-16-(ring?84:0),24),format);
         }
+        if(showCalendar)
+            BalanceCardViews.DrawPaydayCalendar(g,new RectangleF(calendarLeft,29,width-calendarLeft-106,108),owner);
         if(ring){
             using var ringImage=theme.Image("ringImage");if(ringImage!=null){ArtworkDrawing.Draw(g,ringImage,new Rectangle((int)width-88,48,72,72));return bitmap;}
             var state=owner.RingState();var color=state.Dispo||state.Fraction<.34?Color.FromArgb(207,63,70):state.Fraction<.67?Color.FromArgb(220,135,45):Color.FromArgb(37,142,88);

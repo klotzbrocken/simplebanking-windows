@@ -20,27 +20,40 @@ internal sealed partial class MainWindow
         if (data.Connections.Count > 0 && data.Yaxi?.Integration != integration) { MessageBox.Show(this, "Die Umgebung eines bestehenden Kontobestands kann nicht gewechselt werden."); return; }
         data.Yaxi = new(integration); Save(); status.Text = "Yaxi-Umgebung gespeichert. Die App erstellt Tickets lokal wie die Mac-Version.";
     }
-    void AddBank()
+    internal void ExitDemoMode()
     {
-        if (bankBusy) return;
-        if (demo)
+        if(!demo||bankBusy)return;
+        if(launchedInDemo)
         {
-            if (!launchedInDemo)
-            {
-                demo = false;
-                Text = "simplebanking";
-                Preferences = AppPreferences.Load();
-                password = null;
-                data = new();
-                ApplyPreferences();
-                Populate();
-                Unlock();
-                return;
-            }
             LiveSetupRequested?.Invoke();
             return;
         }
-        if (!RequireUnlocked()) return;
+
+        SetHeaderLayers(default);
+        foreach(var form in OwnedForms.Where(form=>form is not SidebarWindow).ToArray())form.Close();
+        CloseSidebarDashboard();
+        bankReadAccess.Clear();
+        demo=false;
+        password=null;
+        data=new();
+        hiddenBalance=false;
+        sidebarCategory=null;
+        bookingFilters.Clear();
+        Text="simplebanking";
+        Preferences=AppPreferences.Load();
+        ApplyPreferences();
+        Populate();
+        OpenMainWindow();
+    }
+    void AddBank()
+    {
+        if (bankBusy) return;
+        if(demo)
+        {
+            ExitDemoMode();
+            return;
+        }
+                if (!RequireUnlocked()) return;
         if (data.Yaxi == null) data.Yaxi = new(false);
         using var setup = new BankSetupWindow(data.Yaxi);
         if (setup.ShowDialog(this) != DialogResult.OK || setup.Connection == null) return;

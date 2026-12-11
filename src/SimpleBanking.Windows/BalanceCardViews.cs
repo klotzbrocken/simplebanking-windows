@@ -58,6 +58,35 @@ internal sealed partial class MainWindow
 
 internal static class BalanceCardViews
 {
+    internal static void DrawPaydayCalendar(Graphics graphics,RectangleF area,MainWindow owner)
+    {
+        var today=DateOnly.FromDateTime(DateTime.Today);
+        var summary=owner.CurrentRecurring;
+        var theme=owner.Theme;
+        using var font=theme.Font(12);
+        using var ink=new SolidBrush(theme.Ink);
+        using var muted=new SolidBrush(theme.Secondary);
+        using var accent=new SolidBrush(theme.Accent);
+        using var center=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center};
+        if(summary.CycleEnd is not {} payday||payday<=today||(!summary.SalarySeen&&owner.ConfiguredIncome<=0))
+        {
+            graphics.DrawString("Kalender bis Gehalt",font,ink,area.Location);
+            graphics.DrawString("Kein Gehaltstermin erkannt",font,muted,area.X,area.Y+18);
+            return;
+        }
+
+        int days=payday.DayNumber-today.DayNumber;
+        graphics.DrawString($"Gehalt am {payday:dd.MM.} · in {days} Tagen",font,ink,area.Location);
+        float cellWidth=area.Width/7;
+        for(int i=0;i<=Math.Min(days,34);i++)
+        {
+            var date=today.AddDays(i);
+            var cell=new RectangleF(area.X+i%7*cellWidth,area.Y+19+i/7*17,cellWidth,17);
+            if(date==payday)graphics.DrawEllipse(Pens.Gray,cell.X+(cellWidth-16)/2,cell.Y,16,16);
+            graphics.DrawString(date.ToString("dd"),font,date==today||date==payday?accent:ink,cell,center);
+        }
+    }
+
     internal static void Draw(Graphics graphics,RectangleF area,MainWindow owner,int view,bool flyout)
     {
         if(area.Width<65||area.Height<40)return;
@@ -106,14 +135,14 @@ internal static class BalanceCardViews
         if(summary.CycleStart is not {} start||summary.CycleEnd is not {} end||summary.Outstanding is not {} outstanding||
             !summary.SalarySeen&&incomeAmount<=0)
         {
-            graphics.DrawString("Bis zum Geldeingang",font,ink,area.X,area.Y);
+            graphics.DrawString("Kalender bis Gehalt",font,ink,area.X,area.Y);
             graphics.DrawString("Kein regelmäßiger Geldeingang erkannt",font,neutral,
                 new RectangleF(area.X,area.Y+15,area.Width,area.Height-15));
             return;
         }
         bool showLabels=area.Width>=210&&area.Height>=46;
         string amount=UiFormat.Money(Math.Abs(outstanding),currency);
-        string title=$"Bis {end:dd.MM.} offen";
+        string title=$"Bis zum Gehalt · {end:dd.MM.}";
         graphics.DrawString(showLabels?title+" · "+amount:title,font,ink,area.X,area.Y);
         if(!showLabels)graphics.DrawString(amount,font,ink,area.X,area.Y+13);
         using var line=new Pen(theme.Secondary);

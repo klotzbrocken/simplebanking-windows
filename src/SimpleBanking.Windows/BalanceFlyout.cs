@@ -49,6 +49,8 @@ internal sealed class BalanceFlyout : Form
         MouseDoubleClick += (_, _) => { if(!IsPinned)Hide(); owner.OpenMainWindow(); };
         KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape&&!IsPinned) Hide(); };
         var menu = new ContextMenuStrip();
+        var exitDemoItem=menu.Items.Add("Demo-Modus verlassen",null,(_,_)=>owner.ExitDemoMode());
+        menu.Opening+=(_,_)=>exitDemoItem.Visible=owner.IsDemo;
         var unlockItem = menu.Items.Add("Entsperren", null, (_, _) => { if(!IsPinned)Hide(); owner.RequestUnlock(); });
         menu.Opening += (_, _) => { unlockItem.Visible = owner.IsLocked; unlockItem.Text = owner.UnlockActionText; };
         menu.Items.Add("Umsätze", null, (_, _) => owner.OpenMainWindow());

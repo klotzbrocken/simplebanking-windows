@@ -17,7 +17,7 @@ internal sealed partial class TransactionDetails : Form
         bell.Click+=(_,_)=>{EditReminder();bell.Invalidate();};
         var read=new HeaderIcon("read",entry.Read?"Als ungelesen markieren":"Als gelesen markieren",()=>{},()=>!this.entry.Read){Location=new Point(324,20)};
         read.Click+=(_,_)=>{var changed=this.entry with {Read=!this.entry.Read};save(changed);this.entry=changed;read.SetLabel(this.entry.Read?"Als ungelesen markieren":"Als gelesen markieren");read.Invalidate();};
-        var content=new FlowLayoutPanel {Dock=DockStyle.Fill,AutoScroll=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(16,8,0,16)};
+        var content=new FlowLayoutPanel {Dock=DockStyle.Fill,AutoScroll=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(16,8,16,16)};
         RoundedCard Card() {var card=new RoundedCard {Width=352};content.Controls.Add(card);return card;}
         void Label(Control parent,string text,int size=13,bool bold=false) => parent.Controls.Add(new Label {Text=text,AutoSize=true,MaximumSize=new Size(320,0),ForeColor=size==11?Color.DimGray:Color.FromArgb(29,29,31),BackColor=Color.Transparent,Font=new Font("Segoe UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel),Margin=new Padding(0,0,0,6)});
         void Field(Control parent,string title,string value,bool copy=false) {
@@ -115,8 +115,9 @@ internal sealed class RoundedCard : FlowLayoutPanel
     internal RoundedCard(){AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;FlowDirection=FlowDirection.TopDown;WrapContents=false;Padding=new Padding(16);Margin=new Padding(0,0,0,8);}
     protected override void OnPaintBackground(PaintEventArgs e) {
         base.OnPaintBackground(e);e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        using var p=new System.Drawing.Drawing2D.GraphicsPath();const int d=16;
-        p.AddArc(0,0,d,d,180,90);p.AddArc(Width-d,0,d,d,270,90);p.AddArc(Width-d,Height-d,d,d,0,90);p.AddArc(0,Height-d,d,d,90,90);p.CloseFigure();
+        if(Width<2||Height<2)return;
+        float radius=Math.Min(8,Math.Min(Width-1,Height-1)/2f);
+        using var p=ExportDesign.Round(new RectangleF(.5f,.5f,Width-1,Height-1),radius);
         using var fill=new SolidBrush(ThemeStyling.Current.Surface);if(ThemeStyling.Current.SquareControls)e.Graphics.FillRectangle(fill,ClientRectangle);else e.Graphics.FillPath(fill,p);using var border=new Pen(ThemePalette.Blend(ThemeStyling.Current.Ink,ThemeStyling.Current.Surface,.15));e.Graphics.DrawPath(border,p);
     }
 }
