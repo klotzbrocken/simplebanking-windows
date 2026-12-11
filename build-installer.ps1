@@ -18,7 +18,7 @@ function Stable-Id([string]$path) {
     return 'id' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).Substring(0,30)
 }
 $package = Add-Element $document.DocumentElement 'Package' @{Name='simplebanking'; Manufacturer='Maik Klotz'; Version=([xml](Get-Content "$PSScriptRoot/src/SimpleBanking.Windows/SimpleBanking.Windows.csproj" -Raw)).Project.PropertyGroup.Version; UpgradeCode='425BA152-E1C5-4E90-940E-FC056CA91AE9'; Scope='perUser'; Language='1031'; Compressed='yes'}
-[void](Add-Element $package 'MajorUpgrade' @{DowngradeErrorMessage='Eine neuere Version von simplebanking ist bereits installiert.'})
+[void](Add-Element $package 'MajorUpgrade' @{Schedule='afterInstallInitialize'; DowngradeErrorMessage='Eine neuere Version von simplebanking ist bereits installiert.'})
 [void](Add-Element $package 'MediaTemplate' @{EmbedCab='yes'})
 [void](Add-Element $package 'Icon' @{Id='AppIcon'; SourceFile=(Join-Path $PSScriptRoot 'src\SimpleBanking.Windows\Assets\app.ico')})
 [void](Add-Element $package 'Property' @{Id='ARPPRODUCTICON'; Value='AppIcon'})

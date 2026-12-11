@@ -30,7 +30,8 @@ internal sealed class BankSetupWindow : Form
     public List<Account> Accounts { get; private set; } = [];
     sealed record BankChoice(string Name, JsonObject Model) { public override string ToString() => Name; }
     readonly Panel page = new() { Dock = DockStyle.Fill };
-    readonly FlowLayoutPanel footer = new() { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft };
+    readonly TableLayoutPanel footer = new() { Dock = DockStyle.Bottom, Height = 48, ColumnCount=3, RowCount=1 };
+    readonly Button copyDiagnostics=new() { Text="Diagnose kopieren", AutoSize=true, Height=34 };
     readonly Button next = new() { Text = "Weiter", Width = 120, Height = 34 };
     readonly Button back = new() { Text = "Zurück", Width = 100, Height = 34 };
     readonly TextBox master = new() { UseSystemPasswordChar = true, PlaceholderText = "Mindestens 6 Zeichen" };
@@ -70,7 +71,7 @@ internal sealed class BankSetupWindow : Form
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent; BackColor = SystemColors.Window;
         Font = new Font("Segoe UI", 13, FontStyle.Regular, GraphicsUnit.Pixel); Padding = new Padding(40, 28, 40, 20);
-        var copyDiagnostics=new Button{Text="Diagnose kopieren",AutoSize=true,Height=34};
+
         copyDiagnostics.Click+=(_,_) =>
         {
             var assembly=typeof(BankSetupWindow).Assembly;
@@ -79,7 +80,14 @@ internal sealed class BankSetupWindow : Form
             try {Clipboard.SetText(string.Join(Environment.NewLine,new[]{"app: "+version}.Concat(setupDiagnostics)));}
             catch(System.Runtime.InteropServices.ExternalException){message.Text="Die Diagnose konnte nicht in die Zwischenablage kopiert werden.";}
         };
-        footer.Controls.Add(next); footer.Controls.Add(back);footer.Controls.Add(copyDiagnostics);
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        copyDiagnostics.Anchor=AnchorStyles.Left;
+        back.Anchor=next.Anchor=AnchorStyles.Right;
+        footer.Controls.Add(copyDiagnostics,0,0);
+        footer.Controls.Add(back,1,0);
+        footer.Controls.Add(next,2,0);
         Controls.Add(page); Controls.Add(footer);
         next.Click += async (_, _) => {
             if (step == 0) RenderStep(1);
@@ -137,7 +145,7 @@ internal sealed class BankSetupWindow : Form
         Uri? redirect = null;
         if (url != null && (!Uri.TryCreate(url, UriKind.Absolute, out redirect) || redirect.Scheme != "https"))
             throw new InvalidDataException("Bank lieferte keine HTTPS-Weiterleitung.");
-        ClearPage(); step = 9; back.Visible = next.Visible = false; AcceptButton = null;
+        ClearPage(); step = 9; copyDiagnostics.Visible=true; back.Visible = next.Visible = false; AcceptButton = null;
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
         page.Controls.Add(panel);
         void Add(Control control) { control.Width = 374; control.Margin = new Padding(0, 0, 0, 14); panel.Controls.Add(control); }
@@ -224,18 +232,24 @@ internal sealed class BankSetupWindow : Form
         next.Enabled = ValidMaster;
         message.Text = confirm.Text.Length == 0 ? "" : master.Text == confirm.Text ? "Passwörter stimmen überein" : "Passwörter stimmen nicht überein";
     }
-    void RenderStep(int value)
+    internal void RenderStep(int value)
     {
         ClearPage(); step = value; message.Text = "";
         var stack = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
         page.Controls.Add(stack);
         void Add(Control control, int height = 0) {
             control.Dock = DockStyle.None; control.Width = 374; control.Margin = new Padding(0, 0, 0, 12);
-            if (height > 0) control.Height = height;
+            if(control is TextBox field)
+            {
+                field.AutoSize=true;
+                field.BorderStyle=BorderStyle.Fixed3D;
+                field.Height=field.PreferredHeight;
+            }
+            else if(height>0)control.Height=height;
             stack.Controls.Add(control);
         }
         void TextLine(string text, int size = 13, bool bold = false) => Add(new Label { Text = text, AutoSize = true, MaximumSize = new Size(374, 0), Font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel) });
-        footer.Visible = value != 0; back.Visible = value > 0; next.Visible = value > 0; next.Enabled = true; next.Text = value == 3 ? "Verbinden" : "Weiter";
+        footer.Visible = value != 0; back.Visible = value is > 0 and < 8; copyDiagnostics.Visible=value is >= 2 and <= 6; next.Visible = value > 0; next.Enabled = true; next.Text = value == 3 ? "Verbinden" : "Weiter";
         AcceptButton = next; progress.Style = ProgressBarStyle.Blocks;
         if (value == 0) {
             stack.Dispose(); RenderWelcome();

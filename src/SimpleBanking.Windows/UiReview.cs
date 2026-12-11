@@ -1,6 +1,8 @@
 namespace SimpleBanking;
 internal static class UiReview
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint="SendMessageW")]
+    static extern IntPtr SendMessage(IntPtr window,uint message,IntPtr command,IntPtr parameter);
     internal static int Render(string folder)
     {
         Directory.CreateDirectory(folder);
@@ -9,6 +11,21 @@ internal static class UiReview
             foreach(var card in Descendants(form).OfType<BalanceCard>())card.StopRipple();
             using var bitmap = new Bitmap(form.Width, form.Height);
             form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
+            var floating=form.Controls.Find("TransactionCommands",true).SingleOrDefault();
+            if(floating?.Parent is { Dock:DockStyle.None } overlay && floating.Visible)
+            {
+                using var layer=new Bitmap(floating.Width,floating.Height);
+                floating.DrawToBitmap(layer,new Rectangle(Point.Empty,layer.Size));
+                using var graphics=Graphics.FromImage(bitmap);
+                var location=form.PointToScreen(Point.Empty)-new Size(form.Left,form.Top)+new Size(overlay.Left,overlay.Top);
+                if(floating.Region is {} region)
+                {
+                    using var clip=region.Clone();
+                    clip.Translate(location.X,location.Y);
+                    graphics.SetClip(clip,System.Drawing.Drawing2D.CombineMode.Intersect);
+                }
+                graphics.DrawImageUnscaled(layer,location);
+            }
             bitmap.Save(Path.Combine(folder, name + ".png")); form.Hide();
         }
         using(var dialog=new UnlockDialog(false,(p,enroll)=>p=="correct"?null:"Falsches Master-Passwort.",()=>"Windows Hello abgebrochen.")) {
@@ -65,8 +82,21 @@ internal static class UiReview
             if (!locked.IsLocked || !action.Visible || locked.FlyoutAccounts().Count != 0) throw new InvalidOperationException("Relock failed.");
             if(!lockedFlyout.Visible||!lockedFlyout.IsPinned||Descendants(lockedFlyout).OfType<BalanceCard>().Single().RippleRunning)throw new InvalidOperationException("Locked widget retained an animation or disappeared.");
             Capture(lockedFlyout,"locked-widget");lockedFlyout.SetPinned(false);
+            locked.UnlockVault("Synthetic-unlock-password");
+            locked.Show();locked.ToggleWindowWidth();Application.DoEvents();
+            var caption=locked.OwnedForms.Single(form=>form.Name=="WindowTitleActions");
+            if(caption.IsDisposed||!caption.Visible)
+                throw new InvalidOperationException("The sidebar caption button did not survive lock and unlock.");
         } finally { Directory.Delete(vaultFolder, true); }
         var reportData=DemoData.Create(); MonthlyReport.Write(Path.Combine(folder,"simple.report-demo.pdf"),reportData.Accounts[0],reportData.Entries,reportData.Entries.Max(e=>e.Date));
+        using(var demoExit=new MainWindow(true))
+        {
+            int transitions=0;
+            demoExit.LiveSetupRequested+=()=>transitions++;
+            demoExit.ExitDemoMode();
+            if(transitions!=1||!demoExit.IsDemo)
+                throw new InvalidOperationException("The standalone demo did not request the regular instance.");
+        }
         using var main = new MainWindow(true);
         ThemeLibrary.Import(main.Preferences,new(new(){["id"]="fixture",["name"]="Mein Theme",["accent"]="#245B99"},new()));
         ThemeLibrary.Import(main.Preferences,new(new(){["id"]="fixture",["name"]="Mein Theme",["accent"]="#287B51"},new()));
@@ -114,7 +144,7 @@ internal static class UiReview
         main.Preferences.ShowCategories = true; main.ApplyPreferences(); Capture(main,"transactions-categories");
         main.Show();Application.DoEvents();
         if(main.FormBorderStyle!=FormBorderStyle.FixedSingle||!main.MaximizeBox||main.Controls.Find("WindowTitleBar",true).Length!=0)throw new InvalidOperationException("Native fixed title bar was not restored.");
-        main.ToggleWindowWidth();
+        SendMessage(main.Handle,0x0112,(IntPtr)0xF030,IntPtr.Zero);
         var wideFrame=main.Size-main.ClientSize;
         var area=Screen.FromControl(main).WorkingArea;
         var wide=WindowPlacement.MainClient(true,main.DeviceDpi,wideFrame,area);
@@ -134,9 +164,14 @@ internal static class UiReview
         var embedded=Descendants(main).OfType<TransferWindow>().Single();
         if(embedded.TopLevel||!Descendants(embedded).OfType<DateTimePicker>().Single().Checked)
             throw new InvalidOperationException("Embedded scheduled transfer did not open with a date.");
+        var transferBody=embedded.Controls.Find("TransferScrollBody",true).OfType<FlowLayoutPanel>().Single();
+        var transferActions=embedded.Controls.Find("TransferActions",true).Single();
+        if(!transferBody.AutoScroll||transferActions.Parent!=transferBody||transferBody.Dock!=DockStyle.Fill||
+           transferBody.Controls.OfType<RoundedCard>().Any(card=>card.Width<transferBody.Width-65))
+            throw new InvalidOperationException("The embedded transfer did not use the full scroll pane with inline actions.");
         Capture(main,"transactions-sidebar-transfer");
         main.Show();
-        Descendants(embedded).OfType<Button>().Single(button=>button.Text=="Zur Umsatzliste").PerformClick();
+        Descendants(main).OfType<Button>().Single(button=>button.Text=="Alle Kategorien").PerformClick();
         if(!embedded.IsDisposed)throw new InvalidOperationException("Closing the embedded transfer left its form alive.");
         main.Show();
         bool standingOrdersChecked=false;
@@ -234,15 +269,74 @@ internal static class UiReview
             if(!command.Visible||command.Right>commands.ClientSize.Width)
                 throw new InvalidOperationException("Command unavailable at compact width: "+action);
         }
-        var settingsCommand=Descendants(commands).OfType<Button>().Single(b=>b.Text=="Einstellungen");
-        if(settingsCommand.Visible)throw new InvalidOperationException("Compact command bar did not move settings to overflow.");
+        var titleActions=main.OwnedForms.Single(form=>form.Name=="WindowTitleActions");
+        var sidebarCommand=Descendants(titleActions).OfType<Button>().Single(b=>b.AccessibleName=="Seitenleiste");
+        var compactList=Descendants(main).OfType<TransactionList>().Single();
+        if(sidebarCommand.Visible || Descendants(commands).Any(c=>c.AccessibleName=="Seitenleiste"))
+            throw new InvalidOperationException("Sidebar toggle leaked into the compact layout.");
+        if(commands.Parent is not {} floatingHost || floatingHost.Dock!=DockStyle.None ||
+           !compactList.Bounds.Contains(floatingHost.Bounds))
+            throw new InvalidOperationException("The compact command bar is outside the transaction list.");
+        var searchCommand=Descendants(commands).OfType<Button>().Single(b=>b.AccessibleName=="Suchen");
+        searchCommand.PerformClick();
+        var searchInput=Descendants(main).OfType<TextBox>().Single(b=>b.AccessibleName=="Umsätze durchsuchen");
+        if(!searchInput.Visible||searchInput.Width<main.ClientSize.Width*.75||
+           !Descendants(main).OfType<Button>().Any(b=>b.Visible&&b.Text.StartsWith("Händler: ")))
+            throw new InvalidOperationException("The search field or its initial suggestions are missing.");
+        Capture(main,"transactions-search-compact");
+        main.Show();searchCommand.PerformClick();
+        compactList.ScrollTo(int.MaxValue);
+        var lastRow=Descendants(compactList).OfType<BookingRow>().Where(row=>row.Top>=0).MaxBy(row=>row.Bottom);
+        if(lastRow==null||lastRow.RectangleToScreen(lastRow.ClientRectangle).Bottom>
+           floatingHost.RectangleToScreen(floatingHost.ClientRectangle).Top)
+            throw new InvalidOperationException("The last transaction is covered by the floating bar.");
+        compactList.ScrollTo(0);
         Capture(main,"commands-compact");
         main.ToggleWindowWidth();main.Show();Application.DoEvents();
-        if(!settingsCommand.Visible||settingsCommand.Right>commands.ClientSize.Width)
-            throw new InvalidOperationException("Wide command bar did not show settings.");
+        if(!commands.Visible || commands.Parent?.Dock!=DockStyle.Right || commands.Height<=commands.Width ||
+           !commands.Parent.ClientRectangle.Contains(commands.Bounds))
+            throw new InvalidOperationException("Wide command bar did not align vertically on the right.");
+        Descendants(commands).OfType<Button>().Single(b=>b.AccessibleName=="Dashboard").PerformClick();
+        var openedDashboard=main.OwnedForms.OfType<DashboardWindow>().Single();
+        Descendants(openedDashboard).OfType<TabControl>().Single().SelectedIndex=6;
+        if(!Descendants(openedDashboard).OfType<ListView>().Any(list=>list.Items.Count>0))
+            throw new InvalidOperationException("The dashboard did not list demo direct debits.");
+        openedDashboard.Close();
+        if(Screen.FromControl(main).WorkingArea.Width>=main.Width+100)
+        {
+            var preset=main.ClientSize;
+            main.ClientSize=new Size(preset.Width+100,preset.Height);
+            Application.DoEvents();
+            if(main.ClientSize.Width<=preset.Width||!commands.Visible||commands.Parent?.Dock!=DockStyle.Right)
+                throw new InvalidOperationException("Resizing the wide window broke its command bar.");
+            main.ClientSize=preset;
+        }
         Capture(main,"commands-wide");
-        main.ToggleWindowWidth();
-        using(var panelCard=new BalanceCard(main,false){Size=new Size(348,140)})
+        main.Show();
+        sidebarCommand.PerformClick();
+        if(!main.Controls.Find("DockedSidebar",true).Any(panel=>panel.Visible))
+            throw new InvalidOperationException("Sidebar did not open on demand.");
+        var sidebar=main.Controls.Find("DockedSidebar",true).Single();
+        foreach(var (section,entry) in new[]{("Konten","Alle Konten"),("Kategorien","Alle Kategorien"),("Auswertungen","Money Mass Index")})
+        {
+            var heading=Descendants(sidebar).OfType<Button>().Single(button=>button.AccessibleName==section);
+            var row=Descendants(sidebar).OfType<Button>().First(button=>button.Text.StartsWith(entry,StringComparison.Ordinal));
+            heading.PerformClick();
+            if(row.Visible)throw new InvalidOperationException("Sidebar section did not collapse: "+section);
+            heading.PerformClick();
+            if(!row.Visible)throw new InvalidOperationException("Sidebar section did not expand: "+section);
+        }
+        Descendants(sidebar).OfType<Button>().Single(button=>button.Text=="Mobilität").PerformClick();
+        var selectedCategory=Descendants(sidebar).OfType<Button>().Single(button=>button.Text=="Mobilität");
+        if(selectedCategory.AccessibleDescription!="Ausgewählt")
+            throw new InvalidOperationException("The selected category has no selection state.");
+        Capture(main,"commands-maximized-sidebar");
+        main.Show();
+        SendMessage(main.Handle,0x0112,(IntPtr)0xF030,IntPtr.Zero);
+        if(main.IsWideWindow||main.WindowState!=FormWindowState.Normal||sidebarCommand.Visible||
+           commands.Parent?.Dock!=DockStyle.None)
+            throw new InvalidOperationException("The second caption click did not restore the compact view.");
+                using(var panelCard=new BalanceCard(main,false){Size=new Size(348,140)})
         using(var trayCard=new BalanceCard(main,true){Size=new Size(348,140)}) {
             int panelMode=main.Preferences.PanelSubtitleStyle,flyoutMode=main.Preferences.FlyoutSubtitleStyle;
             main.Preferences.PanelSubtitleStyle=main.Preferences.FlyoutSubtitleStyle=0;
@@ -329,6 +423,22 @@ internal static class UiReview
         setup.ShowReviewStep(1); Capture(setup, "master-password");
         setup.ShowReviewStep(3); Capture(setup, "credentials");
         using var bank = new BankSetupWindow(new(false)); Capture(bank, "bank-search");
+        setup.RenderStep(1);setup.Show();Application.DoEvents();
+        if(Descendants(setup).OfType<TextBox>().Any(field=>field.Height!=field.PreferredHeight))
+            throw new InvalidOperationException("Setup inputs are not using their native height.");
+        Capture(setup,"setup-native-inputs");
+        setup.RenderStep(7);setup.Show();Application.DoEvents();
+        var setupButtons=Descendants(setup).OfType<Button>().ToArray();
+        var setupBack=setupButtons.Single(button=>button.Text=="Zurück");
+        var setupNext=setupButtons.Single(button=>button.Text=="Weiter");
+        var diagnosticsButton=setupButtons.Single(button=>button.Text=="Diagnose kopieren");
+        if(diagnosticsButton.Visible||!setupBack.Visible||setupBack.Right>=setupNext.Left)
+            throw new InvalidOperationException("The setup overview footer actions are out of order.");
+        Capture(setup,"setup-overview");
+        setup.RenderStep(8);setup.Show();Application.DoEvents();
+        if(!setupNext.Visible||setupBack.Visible||diagnosticsButton.Visible||setupNext.Text!="Los geht's!")
+            throw new InvalidOperationException("The last setup page must show only its finish action.");
+        Capture(setup,"setup-finish");
         var original = DemoData.Create().Entries[0]; Entry? saved = null;
         using var details = new TransactionDetails(original, false, e => saved = e, (e,bytes)=>e with{MerchantLogo=bytes,CustomLogo=null}); Capture(details, "booking-details");
         static IEnumerable<Control> Descendants(Control root) => root.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));

@@ -8,14 +8,13 @@ internal sealed record AnalysisSnapshot(string Name,Account[] Accounts,Entry[] E
 internal sealed partial class DashboardWindow : Form
 {
     readonly MainWindow owner;
-    readonly FlowLayoutPanel tabs=new(){Dock=DockStyle.Top,Height=50,Padding=new Padding(16,10,16,0),WrapContents=false};
+    readonly TabControl tabs=new(){Name="DashboardTabs",Dock=DockStyle.Fill,Multiline=true};
     readonly Panel page=new(){Dock=DockStyle.Fill,Padding=new Padding(20)};
     readonly Label footer=new(){
         Name="DashboardFooter", Dock=DockStyle.Bottom, Height=29,
         Padding=new Padding(16,0,16,0), TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true
     };
     AnalysisSnapshot snapshot;
-    readonly List<Button> tabButtons=[];
     int active,period=2;
     string bucket="Abos",mode="Liste";
     DateOnly month=new(DateTime.Today.Year,DateTime.Today.Month,1);
@@ -23,15 +22,17 @@ internal sealed partial class DashboardWindow : Form
         this.owner=owner;snapshot=owner.AnalysisSnapshot();Text="simplebanking · Dashboard";ClientSize=new Size(840,620);MinimumSize=new Size(760,600);StartPosition=FormStartPosition.CenterParent;
         AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);Font=new Font("Segoe UI",13,GraphicsUnit.Pixel);BackColor=Color.FromArgb(248,250,249);
         Icon=AppArtwork.CreateTrayIcon();Disposed+=(_,_)=>Icon?.Dispose();
-        foreach(var (name,index) in new[]{("Übersicht",0),("Abos & Verträge",1),("Kalender",2),("Geld-Alter",3),("Regeln",4),("Fixkosten",5)}) {
-            int i=index;var button=ActionButton(name,()=>ShowTab(i));tabs.Controls.Add(button);tabButtons.Add(button);
-        }
-        Controls.Add(page);Controls.Add(footer);Controls.Add(tabs);owner.BalanceChanged+=Reload;Disposed+=(_,_)=>owner.BalanceChanged-=Reload;ShowTab(tab);
+        foreach(string name in new[]{"Übersicht","Abos & Verträge","Kalender","Geld-Alter","Regeln","Fixkosten","Lastschriften"})
+            tabs.TabPages.Add(new TabPage(name){UseVisualStyleBackColor=true});
+        tabs.SelectedIndexChanged+=(_,_)=>{if(tabs.SelectedIndex>=0&&tabs.SelectedIndex!=active)ShowTab(tabs.SelectedIndex);};
+        Controls.Add(tabs);Controls.Add(footer);
+        owner.BalanceChanged+=Reload;Disposed+=(_,_)=>owner.BalanceChanged-=Reload;ShowTab(tab);
     }
     void Reload(){if(IsDisposed)return;if(owner.IsLocked){Close();return;}snapshot=owner.AnalysisSnapshot();ShowTab(active);}
     internal void ShowTab(int index) {
         active=index;page.SuspendLayout();foreach(Control c in page.Controls.Cast<Control>().ToArray())c.Dispose();
-        foreach(var (b,i) in tabButtons.Select((b,i)=>(b,i)))b.BackColor=i==index?ThemePalette.Blend(ThemeStyling.Current.Accent,ThemeStyling.Current.Surface,.2):ThemeStyling.Current.Panel;
+        if(tabs.SelectedIndex!=index)tabs.SelectedIndex=index;
+        if(page.Parent!=tabs.TabPages[index])tabs.TabPages[index].Controls.Add(page);
         Text="simplebanking · Dashboard · "+snapshot.Name;
         var entries=index is 0 or 2 or 3
             ? snapshot.Entries.Where(e=>Mmi.Kind(e)!="transfer").ToArray()
@@ -39,8 +40,8 @@ internal sealed partial class DashboardWindow : Form
         int omitted=snapshot.Entries.Length-entries.Length;
         footer.Text=snapshot.Mixed||omitted==0?"":omitted==1
             ?"Ohne 1 Übertrag zwischen eigenen Konten":$"Ohne {omitted} Überträge zwischen eigenen Konten";
-        if(snapshot.Mixed){page.Controls.Add(Label("Die Konten haben unterschiedliche Währungen. Bitte ein einzelnes Konto wählen.",14));page.ResumeLayout();return;}
-        switch(index){case 0:Overview(entries);break;case 1:SubscriptionsPage();break;case 2:Calendar(entries);break;case 3:Age(entries);break;case 4:Rules();break;case 5:FixedCostsPage();break;}
+        if(snapshot.Mixed&&index!=6){page.Controls.Add(Label("Die Konten haben unterschiedliche Währungen. Bitte ein einzelnes Konto wählen.",14));page.ResumeLayout();return;}
+        switch(index){case 0:Overview(entries);break;case 1:SubscriptionsPage();break;case 2:Calendar(entries);break;case 3:Age(entries);break;case 4:Rules();break;case 5:FixedCostsPage();break;case 6:page.Controls.Add(owner.CreateDirectDebitPanel(snapshot));break;}
         ThemeStyling.Apply(this);footer.BackColor=ThemeStyling.Current.Panel;page.ResumeLayout(true);
     }
     internal void ShowSubscriptionMode(string value){mode=value;ShowTab(1);}

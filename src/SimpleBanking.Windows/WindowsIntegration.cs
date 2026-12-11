@@ -36,7 +36,7 @@ internal sealed partial class MainWindow
     }
     void ForceLock(){
         if(demo||IsLocked)return;
-        if(bankBusy){forceLockPending=true;foreach(var form in OwnedForms.ToArray())form.Close();bankCancellation?.Cancel();transactionList.Populate([],true,false);BalanceChanged?.Invoke();Hide();return;}
+        if(bankBusy){forceLockPending=true;SetHeaderLayers(default);foreach(var form in OwnedForms.OfType<Form>().Where(form=>form is not SidebarWindow).ToArray())form.Close();bankCancellation?.Cancel();transactionList.Populate([],true,false);BalanceChanged?.Invoke();Hide();return;}
         Lock();Hide();
     }
     void ConfigureWindowsIntegration(){if(hotkeys!=null&&!hotkeys.Configure(Preferences.GlobalHotkey,Preferences.RefreshHotkey))status.Text="Tastenkürzel wird bereits von einer anderen Anwendung verwendet.";}

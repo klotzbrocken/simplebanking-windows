@@ -5,7 +5,17 @@ internal sealed class TransactionList : UserControl
     readonly Panel rows = new() { Dock = DockStyle.Fill, AutoScroll = false };
     readonly VScrollBar scrollbar=new(){Width=12,Visible=false,TabStop=false};
     readonly System.Windows.Forms.Timer scrollIdle=new(){Interval=1100};
-    int scrollOffset,contentHeight;
+    int scrollOffset,contentHeight,bottomInset;
+    int ScrollContentHeight=>contentHeight==0?0:contentHeight+bottomInset;
+    int UncoveredHeight=>Math.Max(1,rows.ClientSize.Height-bottomInset);
+
+    internal void SetBottomInset(int value)
+    {
+        if(value==bottomInset)return;
+        bottomInset=value;
+        scrollOffset=Math.Min(scrollOffset,Math.Max(0,ScrollContentHeight-rows.ClientSize.Height));
+        RenderViewport();
+    }
     readonly List<(int Top, int Height, Entry? Entry, string? Title)> slots = new();
     readonly Dictionary<int, Control> realized = new();
     public event Action<Entry>? OpenEntry;
@@ -26,9 +36,9 @@ internal sealed class TransactionList : UserControl
     internal int ScrollOffset => scrollOffset;
     internal bool ScrollbarShown=>scrollbar.Visible;
     internal void ScrollTo(int offset) {
-        int next=Math.Clamp(offset,0,Math.Max(0,contentHeight-rows.ClientSize.Height));
+        int next=Math.Clamp(offset,0,Math.Max(0,ScrollContentHeight-rows.ClientSize.Height));
         if(next==scrollOffset)return;scrollOffset=next;RenderViewport();
-        scrollbar.Visible=contentHeight>rows.ClientSize.Height;scrollbar.BringToFront();scrollIdle.Stop();scrollIdle.Start();
+        scrollbar.Visible=ScrollContentHeight>rows.ClientSize.Height;scrollbar.BringToFront();scrollIdle.Stop();scrollIdle.Start();
     }
     internal void SelectEntry(Entry entry) {
         var key=Key(entry);selectedKey=selectedKey==key?null:key;
@@ -38,7 +48,7 @@ internal sealed class TransactionList : UserControl
     public TransactionList() {
         SetStyle(ControlStyles.SupportsTransparentBackColor,true);BackColor=rows.BackColor=Color.Transparent;
         Controls.Add(rows);Controls.Add(scrollbar);scrollbar.BringToFront();
-        rows.SizeChanged+=(_,_)=>{scrollOffset=Math.Min(scrollOffset,Math.Max(0,contentHeight-rows.ClientSize.Height));RenderViewport();};
+        rows.SizeChanged+=(_,_)=>{scrollOffset=Math.Min(scrollOffset,Math.Max(0,ScrollContentHeight-rows.ClientSize.Height));RenderViewport();};
         scrollbar.ValueChanged+=(_,_)=>{if(!rendering)ScrollTo(scrollbar.Value);};
         scrollIdle.Tick+=(_,_)=>{if(scrollbar.Capture)return;scrollIdle.Stop();scrollbar.Visible=false;};
         Disposed+=(_,_)=>scrollIdle.Dispose();
@@ -59,7 +69,7 @@ internal sealed class TransactionList : UserControl
                 int height=categories||(entry.Pending&&pending)?62:48;slots.Add((top,height,entry,null));top+=height;
             }
             if(source.Length==0)slots.Add((0,160,null,"Keine Umsätze"));
-            contentHeight=top;scrollOffset=Math.Clamp(offset,0,Math.Max(0,top-rows.ClientSize.Height));scrollbar.Visible=false;
+            contentHeight=top;scrollOffset=Math.Clamp(offset,0,Math.Max(0,ScrollContentHeight-rows.ClientSize.Height));scrollbar.Visible=false;
             if(selectedKey!=null&&!source.Any(e=>Key(e)==selectedKey)){selectedKey=null;SelectionChanged?.Invoke(null);}
         } finally {rendering=false;}
         RenderViewport();
@@ -68,7 +78,7 @@ internal sealed class TransactionList : UserControl
         if(rendering||IsDisposed)return;rendering=true;
         try {
             scrollbar.SetBounds(Math.Max(0,Width-12),0,12,Height);
-            scrollbar.LargeChange=Math.Max(1,rows.ClientSize.Height);scrollbar.SmallChange=48;scrollbar.Maximum=Math.Max(0,contentHeight-1);scrollbar.Value=Math.Min(scrollOffset,Math.Max(0,scrollbar.Maximum-scrollbar.LargeChange+1));
+            scrollbar.LargeChange=Math.Max(1,rows.ClientSize.Height);scrollbar.SmallChange=48;scrollbar.Maximum=Math.Max(0,ScrollContentHeight-1);scrollbar.Value=Math.Min(scrollOffset,Math.Max(0,scrollbar.Maximum-scrollbar.LargeChange+1));
             int offset=ScrollOffset,minimum=Math.Max(0,offset-100),maximum=offset+rows.ClientSize.Height+100;
             int low=0,high=slots.Count;
             while(low<high){int mid=(low+high)/2;if(slots[mid].Top+slots[mid].Height<minimum)low=mid+1;else high=mid;}
@@ -99,7 +109,7 @@ internal sealed class TransactionList : UserControl
                 while(target>=0&&target<slots.Count&&slots[target].Entry==null)target+=direction;
                 if(target>=0&&target<slots.Count) {
                     var slot=slots[target];int offset=ScrollOffset;
-                    if(slot.Top<offset)ScrollTo(slot.Top);else if(slot.Top+slot.Height>offset+rows.ClientSize.Height)ScrollTo(slot.Top+slot.Height-rows.ClientSize.Height);
+                    if(slot.Top<offset)ScrollTo(slot.Top);else if(slot.Top+slot.Height>offset+UncoveredHeight)ScrollTo(slot.Top+slot.Height-UncoveredHeight);
                     if(realized.TryGetValue(target,out var control))control.Focus();
                 }
             } else return;

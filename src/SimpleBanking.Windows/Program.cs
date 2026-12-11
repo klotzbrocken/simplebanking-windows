@@ -76,6 +76,8 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add("Einstellungen", null, (_, _) => window.OpenSettings());
         var lockItem = menu.Items.Add("Entsperren", null, (_, _) => { if (window.IsLocked) window.RequestUnlock(); else window.Lock(); });
         menu.Opening += (_, _) => lockItem.Text = window.IsLocked ? window.UnlockActionText : "Sperren";
+        var exitDemoItem=menu.Items.Add("Demo-Modus verlassen",null,(_,_)=>window.ExitDemoMode());
+        menu.Opening+=(_,_)=>exitDemoItem.Visible=window.IsDemo;
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Beenden", null, (_, _) => ExitThread());
         tray = new NotifyIcon { Icon = trayIcon, Text = "simplebanking · Konten", ContextMenuStrip = menu, Visible = false };
@@ -164,9 +166,10 @@ internal sealed partial class MainWindow : Form
     BankData data = new();
     string? password;
     readonly ComboBox accounts = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
+    readonly FlowLayoutPanel searchSuggestions=new() { AutoSize=true, Visible=false };
     readonly TextBox search = new() { PlaceholderText = "Umsätze durchsuchen …", Width = 270 };
     readonly Label balance = new() { AutoSize = true, Font = new Font("Segoe UI", 27, FontStyle.Bold), Margin = new Padding(0, 16, 0, 12) };
-    readonly Label status = new() { Dock = DockStyle.Bottom, Height = 30, Padding = new Padding(16, 5, 8, 0), Visible=false };
+    readonly Label status = new() { Dock = DockStyle.Top, Height = 30, Padding = new Padding(16, 5, 8, 0), Visible=false };
     bool hiddenBalance;
     readonly TransactionList transactionList = new() { Dock = DockStyle.Fill };
     bool showCategories;
@@ -174,7 +177,7 @@ internal sealed partial class MainWindow : Form
     readonly HashSet<BookingFilter> bookingFilters=[];
     readonly Label filterResult=new(){AutoSize=false,Width=182,Height=30,ForeColor=ExportDesign.Secondary,TextAlign=ContentAlignment.MiddleLeft};
     readonly FlowLayoutPanel filterSummary=new(){Width=320,Height=34,Visible=false,WrapContents=false};
-    readonly FlowLayoutPanel filterPills = new() { AutoSize = true, MaximumSize = new Size(320,0), Visible = false };
+    readonly FlowLayoutPanel filterPills = new() { AutoSize = true, Visible = false };
     bool unifiedAccounts;
     readonly Dictionary<string,RecurringSummary> recurringCache = new();
     DateOnly? recurringDate;
@@ -192,10 +195,39 @@ internal sealed partial class MainWindow : Form
         launchedInDemo=demo && storageDirectory==null;
         Preferences=demo||storageDirectory!=null?new AppPreferences{Ephemeral=true}:AppPreferences.Load();
         Icon=AppArtwork.CreateTrayIcon();Disposed+=(_,_)=>{Icon?.Dispose();aiCategoryCancellation?.Cancel();};
-        Paint+=(_,e)=>{if(Theme.Border is {} border){using var pen=new Pen(border,3);e.Graphics.DrawRectangle(pen,1,1,ClientSize.Width-3,ClientSize.Height-3);}};
+        Paint+=(_,e)=>{if(ClientSize.Width>3&&ClientSize.Height>3&&Theme.Border is {} border){using var pen=new Pen(border,3);e.Graphics.DrawRectangle(pen,1,1,ClientSize.Width-3,ClientSize.Height-3);}};
         store = new EncryptedStore(storageDirectory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SimplebankingWindows", demo ? "Demo" : "Live"));
-        Text = "simplebanking" + (demo ? " · DEMO" : ""); FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=true;ClientSize = new Size(360, 688);
+        Text = "simplebanking" + (demo ? " · DEMO" : ""); FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=true;ResizeRedraw=true;ClientSize = new Size(360, 688);
         StartPosition = FormStartPosition.CenterScreen; Font = new Font("Segoe UI", 13, FontStyle.Regular, GraphicsUnit.Pixel); BackColor = Color.FromArgb(248, 250, 249);
+        var sidebarCommand=new HeaderIcon("list","Seitenleiste",ToggleTransactionSidebar,()=>sidebarOpen)
+        {
+            Dock=DockStyle.Fill
+        };
+        var titleActions=new SidebarWindow
+        {
+            Name="WindowTitleActions", Owner=this, ShowInTaskbar=false,
+            FormBorderStyle=FormBorderStyle.None, StartPosition=FormStartPosition.Manual,
+            BackColor=Color.FromArgb(239,240,241), TransparencyKey=Color.FromArgb(239,240,241)
+        };
+        sidebarCommand.BackColor=titleActions.TransparencyKey;
+        titleActions.Controls.Add(sidebarCommand);
+        void LayoutTitleActions()
+        {
+            if(!wideWindow||IsLocked||!Visible||WindowState==FormWindowState.Minimized)
+            {
+                titleActions.Hide();
+                return;
+            }
+
+            var buttons=CaptionButtonBounds();
+            int size=LogicalToDeviceUnits(24);
+            int x=Left+buttons.Left-size-LogicalToDeviceUnits(4);
+            int y=Top+buttons.Top+(buttons.Height-size)/2;
+            titleActions.Bounds=new Rectangle(x,y,size,size);
+            if(!titleActions.Visible)titleActions.Show();
+        }
+        Move+=(_,_)=>LayoutTitleActions();
+        VisibleChanged+=(_,_)=>LayoutTitleActions();
         var header = new Panel { Dock=DockStyle.Top, Height=178,BackColor=Color.Transparent };
         var card = new BalanceCard(this,false) { Dock=DockStyle.Top,Height=140 };
         var accountStrip = new AccountStrip {Location=new Point(12,140),Width=184};
@@ -209,18 +241,90 @@ internal sealed partial class MainWindow : Form
             if(IsLocked)status.Text=NeedsSetup?"Richte simplebanking ein, um dein Konto zu verbinden.":"Mit deinem Masterpasswort entsperren.";
         };
         var toolbar = new FlowLayoutPanel { Name="HeaderTools",Visible=false, Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12, 5, 12, 5) };
-        search.Visible = false; search.PlaceholderText = "Händler, Betrag, Monat …"; search.Width = 300;
+        search.BorderStyle=BorderStyle.None;
+        search.PlaceholderText="Händler, Betrag, Monat …";
+        search.AccessibleName="Umsätze durchsuchen";
+        search.AutoCompleteSource=AutoCompleteSource.CustomSource;
+        search.AutoCompleteMode=AutoCompleteMode.Suggest;
         header.SizeChanged += (_,_) => accountStrip.Width = Math.Max(70,header.ClientSize.Width-24);
         foreach (var (title, filter) in new[] { ("Alle",BookingFilter.All), ("Einnahmen",BookingFilter.Income), ("Ausgaben",BookingFilter.Expense), ("Fixkosten",BookingFilter.FixedCosts), ("Unkategorisiert",BookingFilter.Uncategorized), ("Vorgemerkt",BookingFilter.Pending), ("Anhänge",BookingFilter.Attachments), ("Erinnerungen",BookingFilter.Reminders), ("Markiert",BookingFilter.Flagged) }) {
             var pill = new FilterPill(title) { Selected=filter==BookingFilter.All, Tag=filter };
-            pill.Click+=(_,_)=>{if(filter==BookingFilter.All)bookingFilters.Clear();else if(!bookingFilters.Add(filter))bookingFilters.Remove(filter);RefreshFilterPills();RefreshEntries();};filterPills.Controls.Add(pill);if(filter is BookingFilter.Expense or BookingFilter.Pending)filterPills.SetFlowBreak(pill,true);
+            pill.Click+=(_,_)=>{if(filter==BookingFilter.All)bookingFilters.Clear();else if(!bookingFilters.Add(filter))bookingFilters.Remove(filter);RefreshFilterPills();RefreshEntries();};filterPills.Controls.Add(pill);
         }
-        toolbar.Controls.Add(search);
+        var searchFrame=new Panel
+        {
+            Name="BookingSearchFrame", Height=34, Visible=false, Padding=new Padding(12,8,12,4),
+            BackColor=Theme.Surface
+        };
+        searchFrame.Controls.Add(search);
+        search.Dock=DockStyle.Fill;
+        searchFrame.SizeChanged+=(_,_) =>
+        {
+            if(searchFrame.Width<2||searchFrame.Height<2)return;
+            using var outline=ExportDesign.Round(searchFrame.ClientRectangle,
+                Math.Min(searchFrame.Width,searchFrame.Height)/2f);
+            var oldRegion=searchFrame.Region;
+            searchFrame.Region=new Region(outline);
+            oldRegion?.Dispose();
+        };
+        toolbar.Controls.Add(searchFrame);
+        toolbar.SetFlowBreak(searchFrame,true);
+        toolbar.Controls.Add(searchSuggestions);
+        toolbar.SetFlowBreak(searchSuggestions,true);
+        void LayoutHeaderTools()
+        {
+            int width=toolbar.ClientSize.Width-toolbar.Padding.Horizontal;
+            if(width<=0)return;
+            searchFrame.Width=Math.Max(1,width-searchFrame.Margin.Horizontal);
+            searchFrame.BackColor=search.BackColor=Theme.Surface;
+            searchSuggestions.MaximumSize=new Size(Math.Max(1,width-searchSuggestions.Margin.Horizontal),0);
+            filterPills.MaximumSize=new Size(width,0);
+            var pills=filterPills.Controls.OfType<FilterPill>().ToArray();
+            int gap=LogicalToDeviceUnits(6);
+            int minWidth=pills.Max(pill=>TextRenderer.MeasureText(pill.Text,pill.Font).Width+gap*2);
+            int columns=Math.Clamp((width+gap)/(minWidth+gap),1,pills.Length);
+            int rows=(pills.Length+columns-1)/columns;
+            int perRow=(pills.Length+rows-1)/rows;
+            filterPills.SuspendLayout();
+            for(int i=0;i<pills.Length;i++)
+            {
+                int column=i%perRow;
+                int count=Math.Min(perRow,pills.Length-i+column);
+                int innerWidth=width-gap*(count-1);
+                pills[i].Width=innerWidth*(column+1)/count-innerWidth*column/count;
+                bool last=column==count-1;
+                pills[i].Margin=new Padding(0,0,last?0:gap,gap);
+                filterPills.SetFlowBreak(pills[i],last);
+            }
+            filterPills.ResumeLayout();
+        }
+        toolbar.SizeChanged+=(_,_)=>LayoutHeaderTools();
+        toolbar.VisibleChanged+=(_,_)=>{if(toolbar.Visible)LayoutHeaderTools();};
         var more = new ContextMenuStrip();
-        foreach (var item in new (string Title, Action Run)[] { ("Entsperren / Einrichten", Unlock), ("Aktualisieren", RefreshBank), ("Einstellungen", OpenSettings), ("Dashboard / Money Mass Index", Dashboard), ("Fixkosten", () => OpenDashboard(1,true)), ("Abos & Verträge", () => OpenDashboard(1)), ("Ausgabenkalender", () => OpenDashboard(2)), ("Geld-Alter", () => OpenDashboard(3)), ("Regeln & Zuordnungen", () => OpenDashboard(4)), ("Regel-Assistent", OpenRuleAssistant), ("Attention Inbox / Erinnerungen", OpenAttentionInbox), ("Lastschriften", OpenDirectDebits), ("AI-Assistent", OpenAiChat), ("Bank hinzufügen", AddBank), ("Überweisung", Transfer), ("Zahlungsjournal", OpenPayments), ("Aufrunden / Spartopf", OpenRoundups), ("Überweisungsvorlagen", OpenPaymentTemplates), ("Umsätze importieren …", ImportStatements), ("Ältere Umsätze laden …", LoadHistory), ("simple.report · Monatsübersicht", ExportMonthlyReport), ("Export CSV", ExportCsv), ("Export OFX", ExportOfx), ("Sicherung", Backup), ("Wiederherstellen", Restore), ("Saldo verbergen", () => { hiddenBalance = !hiddenBalance; RefreshEntries(); }), ("Sperren", Lock), ("Demo zurücksetzen", ResetDemo) })
-            more.Items.Add(item.Title, null, (_, _) => item.Run());
+        var exitDemoItem=more.Items.Add("Demo-Modus verlassen",null,(_,_)=>ExitDemoMode());
+        more.Opening+=(_,_)=>exitDemoItem.Visible=IsDemo;
+        more.Items.Add("Entsperren / Einrichten",null,(_,_)=>Unlock());
+        more.Items.Add("Einstellungen",null,(_,_)=>OpenSettings());
+        void AddOptions(string title,params (string Name,Action Run)[] actions)
+        {
+            var group=new ToolStripMenuItem(title);
+            foreach(var (label,run) in actions)group.DropDownItems.Add(label,null,(_,_)=>run());
+            more.Items.Add(group);
+        }
+        AddOptions("Umsätze",("Aktualisieren",RefreshBank),("Umsätze importieren …",ImportStatements),
+            ("Ältere Umsätze laden …",LoadHistory),("Attention Inbox / Erinnerungen",OpenAttentionInbox));
+        AddOptions("Auswertungen",("Dashboard / Money Mass Index",Dashboard),("Fixkosten",()=>OpenDashboard(1,true)),
+            ("Abos & Verträge",()=>OpenDashboard(1)),("Ausgabenkalender",()=>OpenDashboard(2)),
+            ("Geld-Alter",()=>OpenDashboard(3)),("Lastschriften",OpenDirectDebits),
+            ("Regeln & Zuordnungen",()=>OpenDashboard(4)),("Regel-Assistent",OpenRuleAssistant),("AI-Assistent",OpenAiChat));
+        AddOptions("Zahlungen",("Überweisung",Transfer),("Zahlungsjournal",OpenPayments),
+            ("Aufrunden / Spartopf",OpenRoundups),("Überweisungsvorlagen",OpenPaymentTemplates));
+        AddOptions("Exportieren",("Als CSV exportieren",ExportCsv),("Als OFX exportieren",ExportOfx),
+            ("simple.report · Monatsübersicht",ExportMonthlyReport));
+        AddOptions("Konten und Sicherheit",("Bank hinzufügen",AddBank),("Sicherung",Backup),("Wiederherstellen",Restore),
+            ("Saldo verbergen",()=>{hiddenBalance=!hiddenBalance;RefreshEntries();}),("Sperren",Lock),("Demo zurücksetzen",ResetDemo));        var commandHost=new Panel { BackColor=Color.Transparent };
         var commands=new FlowLayoutPanel {
-            Dock=DockStyle.Top, Height=42, Padding=new Padding(10,6,6,4),
+            Padding=new Padding(6),
             Name="TransactionCommands", WrapContents=false, BackColor=Color.Transparent
         };
         HeaderIcon AddCommand(string symbol,string name,Action action,Func<bool>? active=null){
@@ -237,27 +341,94 @@ internal sealed partial class MainWindow : Form
         var inboxButton=AddCommand("inbox","Attention Inbox",OpenAttentionInbox);
         var sendButton=AddCommand("send","Geld senden",Transfer);
         AddCommand("refresh","Aktualisieren",RefreshBank);
-        var sidebarCommand=Button("Seitenleiste",ToggleTransactionSidebar);
-        var roundupCommand=Button("Aufrunden",OpenRoundups);
-        var settingsCommand=Button("Einstellungen",OpenSettings);
-        commands.Controls.AddRange([sidebarCommand,roundupCommand,settingsCommand]);
-        var overflowSidebar=new ToolStripMenuItem("Seitenleiste",null,(_,_)=>ToggleTransactionSidebar());
-        more.Items.Insert(0,overflowSidebar);
-        var moreButton=new HeaderIcon("more","Weitere Aktionen",()=>more.Show(commands,new Point(commands.Padding.Left,commands.Height)));
-        commands.Controls.Add(moreButton);
-        void LayoutCommands(){
-            bool expanded=commands.ClientSize.Width>=LogicalToDeviceUnits(594);
-            commands.SuspendLayout();
-            sidebarCommand.Visible=roundupCommand.Visible=settingsCommand.Visible=expanded;
-            overflowSidebar.Available=!expanded;
-            commands.ResumeLayout();
+
+        var moreButton=new HeaderIcon("more","Weitere Aktionen",()=>
+        {
+            var direction=commandHost.Dock==DockStyle.Right
+                ? ToolStripDropDownDirection.Left : ToolStripDropDownDirection.AboveLeft;
+            more.Show(commands,moreButtonAnchor(),direction);
+        });
+        Point moreButtonAnchor()
+        {
+            var button=commands.Controls[commands.Controls.Count-1];
+            return new Point(button.Left,button.Top);
         }
-        commands.SizeChanged+=(_,_)=>LayoutCommands();
+        commands.Controls.Add(moreButton);
+        commandHost.Controls.Add(commands);
+        bool layingOutCommands=false;
+        void LayoutCommands()
+        {
+            if(layingOutCommands||WindowState==FormWindowState.Minimized)return;
+            layingOutCommands=true;
+            try
+            {
+                bool vertical=wideWindow;
+                LayoutTitleActions();
+                if(!vertical&&sidebarOpen)ToggleTransactionSidebar();
+                int inset=LogicalToDeviceUnits(6);
+                int gap=LogicalToDeviceUnits(4);
+                var icon=commands.Controls[0].Size;
+                commandHost.Dock=vertical?DockStyle.Right:DockStyle.None;
+                if(vertical)commandHost.Width=icon.Width+4*inset;
+
+                commands.SuspendLayout();
+                commands.FlowDirection=vertical?FlowDirection.TopDown:FlowDirection.LeftToRight;
+                commands.Padding=new Padding(inset);
+                foreach(Control command in commands.Controls)
+                command.Margin=vertical?new Padding(0,0,0,gap):new Padding(0,0,gap,0);
+                commands.Size=vertical
+                ? new Size(icon.Width+2*inset,commands.Controls.Count*(icon.Height+gap)+2*inset)
+                : new Size(commands.Controls.Count*(icon.Width+gap)+2*inset,icon.Height+2*inset);
+                int bottomGap=LogicalToDeviceUnits(12);
+                if(vertical)
+                {
+                    commands.Location=new Point(inset,Math.Max(inset,(commandHost.Height-commands.Height)/2));
+                }
+                else
+                {
+                    commandHost.Bounds=new Rectangle((ClientSize.Width-commands.Width)/2,
+                        ClientSize.Height-commands.Height-bottomGap,commands.Width,commands.Height);
+                    commands.Location=Point.Empty;
+                    commandHost.BringToFront();
+                }
+                transactionList.SetBottomInset(vertical?0:commands.Height+bottomGap+inset);
+                commands.BackColor=Theme.Surface;
+                using var outline=ExportDesign.Round(new RectangleF(0,0,commands.Width,commands.Height),inset*2);
+                var previous=commands.Region;
+                commands.Region=new Region(outline);
+                previous?.Dispose();
+                var hostRegion=commandHost.Region;
+                commandHost.Region=vertical?null:new Region(outline);
+                hostRegion?.Dispose();
+                commands.ResumeLayout();
+                commandHost.Invalidate(true);
+            }
+            finally { layingOutCommands=false; }
+        }
+        void RelayoutCommands()
+        {
+            LayoutCommands();
+            PerformLayout();
+            LayoutCommands();
+        }
+        void ScheduleCommandLayout()
+        {
+            if(IsHandleCreated&&!IsDisposed)BeginInvoke((Action)RelayoutCommands);
+        }
+        commandHost.SizeChanged+=(_,_)=>LayoutCommands();
+        HandleCreated+=(_,_)=>ScheduleCommandLayout();
+        ResizeEnd+=(_,_)=>ScheduleCommandLayout();
+        ClientSizeChanged+=(_,_)=>LayoutCommands();
+        Resize+=(_,_)=>ScheduleCommandLayout();
+        Shown+=(_,_)=>LayoutCommands();
         BalanceChanged+=()=>{
             foreach(Control command in commands.Controls)
                 command.Enabled=!IsLocked||command==moreButton;
+            LayoutTitleActions();
+            sidebarCommand.Enabled=!IsLocked;
+            sidebarCommand.Invalidate();
             sendButton.Enabled=!IsLocked&&SelectedAccount?.Currency=="EUR";
-            inboxButton.Badge=AttentionCount();commands.Invalidate(true);
+            inboxButton.Badge=AttentionCount();commands.BackColor=Theme.Surface;commands.Invalidate(true);
         };
         Disposed+=(_,_)=>more.Dispose();
         toolbar.Controls.Add(filterPills);
@@ -271,16 +442,17 @@ internal sealed partial class MainWindow : Form
         };
         status.TextChanged+=(_,_)=>status.Visible=!string.IsNullOrWhiteSpace(status.Text)&&status.Text is not ("Entsperrt" or "Gesperrt" or "DEMO · Beispieldaten")&&!status.Text.StartsWith("Mit deinem")&&!status.Text.StartsWith("Gesperrt ·");
         toolbar.BackColor=Color.Transparent;
-        Controls.Add(transactionList); Controls.Add(transactionSidebar); Controls.Add(toolbar); Controls.Add(commands); Controls.Add(header); Controls.Add(status);
+        sidebarHost.Controls.Add(transactionSidebar);
+        Controls.Add(transactionList); Controls.Add(sidebarHost); Controls.Add(toolbar); Controls.Add(commandHost); Controls.Add(status); Controls.Add(header);
         LayoutCommands();
-        accounts.SelectedIndexChanged += (_, _) => { unifiedAccounts = false; RefreshEntries(); }; search.TextChanged += (_, _) => RefreshEntries();
+        accounts.SelectedIndexChanged += (_, _) => { unifiedAccounts = false; RefreshEntries(); }; search.TextChanged += (_, _) => {searchSuggestions.Visible=headerLayers.Search&&search.TextLength==0&&searchSuggestions.Controls.Count>0;RefreshEntries(updateSuggestions:false);};
         if (demo) { data = DemoData.Create(); password = null; Populate(); status.Text = "DEMO · Beispieldaten"; }
         else { status.Text = "Gesperrt · Zum Entsperren auf … klicken"; balance.Text = "Willkommen"; }
         refreshTimer.Tick += (_, _) => { if (Unlocked && !bankBusy) RefreshBankInBackground(); };
         Disposed += (_, _) => {refreshTimer.Dispose();logoCancellation?.Cancel();};
         Disposed += (_, _) => themeWallpaper?.Dispose();
         ApplyPreferences();
-        MinimumSize=MaximumSize=Size;
+
         InitializeTodo();
         if(storageDirectory==null&&!demo){InitializeWindowsIntegration();InitializeAutomation();}
     }
@@ -346,18 +518,45 @@ internal sealed partial class MainWindow : Form
     }
     internal void RefreshFromFlyout() { RefreshBank(); }
     internal void OpenTransferFromFlyout() { OpenMainWindow(); Transfer(); }
+    void RefreshSearchSuggestions()
+    {
+        if(IsLocked)return;
+        var selectedId=SelectedAccount?.Id;
+        var entries=data.Entries.Where(entry=>unifiedAccounts||entry.AccountId==selectedId)
+            .OrderByDescending(entry=>entry.Date).Take(1000).ToArray();
+        var suggestions=new AutoCompleteStringCollection();
+        suggestions.AddRange(entries.Select(entry=>entry.Merchant).Where(name=>!string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.CurrentCultureIgnoreCase).Take(150)
+            .Concat(BalancesHidden?Array.Empty<string>():entries.Select(entry=>entry.Amount.ToString("N2")).Distinct().Take(150))
+            .ToArray());
+        search.AutoCompleteCustomSource=suggestions;
+        foreach(Control control in searchSuggestions.Controls.Cast<Control>().ToArray())control.Dispose();
+        var merchant=entries.FirstOrDefault(entry=>!string.IsNullOrWhiteSpace(entry.Merchant))?.Merchant;
+        var amount=BalancesHidden?null:entries.FirstOrDefault()?.Amount.ToString("N2");
+        foreach(var (label,value) in new[]{("Händler",merchant),("Betrag",amount)})
+        {
+            if(string.IsNullOrWhiteSpace(value))continue;
+            searchSuggestions.Controls.Add(Button(label+": "+value,()=>
+            {
+                search.Text=value;
+                search.SelectionStart=search.TextLength;
+                search.Focus();
+            }));
+        }
+        searchSuggestions.Visible=headerLayers.Search&&search.TextLength==0&&searchSuggestions.Controls.Count>0;
+    }
     void RefreshFilterPills(){foreach(var pill in filterPills.Controls.OfType<FilterPill>()){pill.Selected=pill.Tag is BookingFilter f&&(f==BookingFilter.All?bookingFilters.Count==0:bookingFilters.Contains(f));pill.Invalidate();}Invalidate(true);}
     void SetHeaderLayers(HeaderLayers value)
     {
         if(!value.Filter)seriesEntries=null;
         bool closingSearch = headerLayers.Search && !value.Search;
         Controls.Find("HeaderTools",true).Single().Visible=value.Search||value.Filter;
-        headerLayers = value; search.Visible = value.Search; filterPills.Visible = value.Filter; filterSummary.Visible=value.Filter;
-        if (closingSearch) search.Clear();
-        if (value.Search) search.Focus();
+        headerLayers = value; search.Parent!.Visible = value.Search; searchSuggestions.Visible=false; filterPills.Visible = value.Filter; filterSummary.Visible=value.Filter;
+        if (closingSearch){search.Clear();search.AutoCompleteCustomSource=null;}
+        if(value.Search){RefreshSearchSuggestions();search.Focus();}
         Invalidate(true);
     }
-    void RefreshEntries()
+    void RefreshEntries(bool updateSuggestions=true)
     {
         var account = SelectedAccount;
         var today = DateOnly.FromDateTime(DateTime.Today);
@@ -389,8 +588,9 @@ internal sealed partial class MainWindow : Form
         transactionList.Populate(entries, BalancesHidden, showCategories, Preferences.PendingAsPill,Theme,
             key=>CategorySymbol(key) is {} symbol?symbol+" "+CategoryLabel(key):CategoryLabel(key),CategoryTint);
         if(!Preferences.RemoteMerchantLogos)logoCancellation?.Cancel();else LoadRemoteLogos(entries);
-        transactionSidebar.Visible=sidebarOpen&&!IsLocked;
+        sidebarHost.Visible=sidebarOpen&&!IsLocked;
         UpdateTransactionSidebar();
+        if(updateSuggestions&&headerLayers.Search)RefreshSearchSuggestions();
         BalanceChanged?.Invoke();
     }
     void Unlock() {
@@ -462,7 +662,8 @@ internal sealed partial class MainWindow : Form
         logoCancellation?.Cancel();
         if (bankBusy) { MessageBox.Show(this, "Bitte den laufenden Bankvorgang zuerst abschließen."); return; }
         if (demo) { Hide(); return; }
-        foreach(var form in OwnedForms.ToArray()){form.Close();if(!form.IsDisposed&&form is TransactionDetails)form.Dispose();}
+        SetHeaderLayers(default);
+        foreach(var form in OwnedForms.Where(form=>form is not SidebarWindow).ToArray()){form.Close();if(!form.IsDisposed&&form is TransactionDetails)form.Dispose();}
         bankReadAccess.Clear();password = null; data = new(); sidebarCategory=null; Populate(); balance.Text = "Gesperrt"; status.Text = "Gesperrt";
     }
     void Save() { if (!demo && password != null) store.Save(data, password); ScheduleTodo(); }
@@ -479,7 +680,7 @@ internal sealed partial class MainWindow : Form
         }, SetMerchantLogo,SaveMerchantRuleFromEntry,()=>demo?"Demo · Erinnerung bleibt lokal.":data.ToDo.Enabled?"Wird mit Microsoft To Do abgeglichen.":"Erinnerung bleibt in simplebanking.",CategoryChoices(),AssignRecurringFromDetails);
         detail.ShowDialog(this);
     }
-    void Dashboard() => OpenDashboard();
+    void Dashboard(){if(sidebarOpen&&!IsLocked)ShowSidebarDashboard(0);else OpenDashboard();}
     void ExportCsv()
     {
         if (!RequireUnlocked() || SelectedAccount is not { } a) return;

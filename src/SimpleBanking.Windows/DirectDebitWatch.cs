@@ -55,12 +55,20 @@ internal sealed partial class MainWindow
     internal void OpenDirectDebits()
     {
         if (!RequireUnlocked()) return;
-        var snapshot = AnalysisSnapshot();
+
         using var dialog = new Form
         {
             Text = "Lastschriften", ClientSize = new(700, 500),
             StartPosition = FormStartPosition.CenterParent, MinimizeBox = false
         };
+        dialog.Controls.Add(CreateDirectDebitPanel(AnalysisSnapshot()));
+        ThemeStyling.Apply(dialog);
+        dialog.ShowDialog(this);
+    }
+
+    internal Control CreateDirectDebitPanel(AnalysisSnapshot snapshot)
+    {
+        var panel=new Panel { Dock=DockStyle.Fill };
         var options = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new(10) };
         var enabled = new CheckBox { Text = "Lastschrift-Wächter", AutoSize = true, Checked = data.DirectDebitWatchEnabled };
         var vigilant = new CheckBox
@@ -106,9 +114,8 @@ internal sealed partial class MainWindow
             if (list.SelectedItems.Count == 1 && list.SelectedItems[0].Tag is ValueTuple<string, Entry> item)
                 OpenEntryDetail(item.Item2);
         };
-        dialog.Controls.Add(list);
-        dialog.Controls.Add(options);
-        ThemeStyling.Apply(dialog);
-        dialog.ShowDialog(this);
+        panel.Controls.Add(list);
+        panel.Controls.Add(options);
+        return panel;
     }
 }
