@@ -16,6 +16,27 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+      - name: Verify the next Windows release version
+        if: github.event_name == 'workflow_dispatch' && inputs.live_keys
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [xml]$project = Get-Content src/SimpleBanking.Windows/SimpleBanking.Windows.csproj
+          $candidate = [version]($project.Project.PropertyGroup.Version | Where-Object { $_ })
+          if ($candidate.Build -lt 0 -or $candidate.Revision -ge 0) { throw 'Use a three-part Windows version.' }
+          $page = 1
+          do {
+            $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases?per_page=100&page=$page"
+            $releases = Invoke-RestMethod $uri -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+            foreach ($release in $releases) {
+              if (!$release.draft -and $release.tag_name -match '^v?(\d+\.\d+\.\d+)(?:-|$)') {
+                $published = [version]$Matches[1]
+                if ($candidate -le $published) { throw "Windows version $candidate must be higher than published $($release.tag_name)." }
+              }
+            }
+            $page++
+          } while ($releases.Count -eq 100)
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.401'

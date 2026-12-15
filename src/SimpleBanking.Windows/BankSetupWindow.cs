@@ -17,11 +17,8 @@ internal sealed class BankSetupWindow : Form
     readonly Label userLabel = new() { Text = "Benutzerkennung", AutoSize = true };
     readonly Label pinLabel = new() { Text = "Bank-PIN", AutoSize = true };
     readonly Label message = new() { AutoSize = true, MaximumSize = new Size(580, 0), ForeColor = Color.FromArgb(105,108,115) };
-    readonly Label stepTitle = new() { Text = "Bank verbinden", AutoSize = true, Font = new Font("Segoe UI", 18, FontStyle.Bold), ForeColor = Color.FromArgb(35,37,43) };
-    readonly Label stepSubtitle = new() { Text = "Suche deine Bank und verbinde dein Konto", AutoSize = true, ForeColor = Color.FromArgb(105,108,115) };
     readonly ProgressBar progress = new() { Minimum = 0, Maximum = 5, Value = 1, Height = 6, Dock = DockStyle.Fill };
     readonly Button search = new() { Text = "Bank suchen", AutoSize = true };
-    readonly Button connect = new() { Text = "Konten abrufen", AutoSize = true };
     readonly CancellationTokenSource lifetime = new();
     readonly List<string> setupDiagnostics=[];
     readonly System.Windows.Forms.Timer searchDebounce = new() { Interval = 350 };
@@ -137,53 +134,19 @@ internal sealed class BankSetupWindow : Form
     async Task<BankReply> PromptInline(YaxiClient client, string ticket, LoopbackCallback callback, JsonObject result)
     {
         lifetime.Token.ThrowIfCancellationRequested();
-        string? url = result["url"]?.GetValue<string>();
-        if (result["kind"]?.GetValue<string>() == "redirectHandle") {
-            var registered = await client.CallAsync(new JsonObject { ["op"] = "registerRedirect", ["ticket"] = ticket, ["handle"] = result["handle"]!.DeepClone(), ["redirectUri"] = callback.Uri }, lifetime.Token);
-            url = registered["url"]!.GetValue<string>();
-        }
-        Uri? redirect = null;
-        if (url != null && (!Uri.TryCreate(url, UriKind.Absolute, out redirect) || redirect.Scheme != "https"))
-            throw new InvalidDataException("Bank lieferte keine HTTPS-Weiterleitung.");
-        ClearPage(); step = 9; copyDiagnostics.Visible=true; back.Visible = next.Visible = false; AcceptButton = null;
-        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
-        page.Controls.Add(panel);
-        void Add(Control control) { control.Width = 374; control.Margin = new Padding(0, 0, 0, 14); panel.Controls.Add(control); }
-        var input = result["input"]; var kind = input?["kind"]?.GetValue<string>();
-        Add(new Label { Text = kind == "field" ? "Code eingeben" : "Freigabe angefordert…", AutoSize = true,
-            Font = new Font("Segoe UI", 19, FontStyle.Bold, GraphicsUnit.Pixel) });
-        Add(new Label { Text = result["message"]?.GetValue<string>() ?? (kind == "field" ? "Bitte gib den von der Bank angeforderten Code in das Feld ein" : "Banking-App öffnen und Freigabe bestätigen"), AutoSize = true, MaximumSize = new Size(374, 0) });
-        Image? challengeImage = null;
+        var redirect = await BankDialogs.ResolveRedirect(client.CallAsync, ticket, callback, result, lifetime.Token);
+        ClearPage(); step = 9; copyDiagnostics.Visible = true; back.Visible = next.Visible = false;
+        var completion = new TaskCompletionSource<BankReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         try {
-            if (result["image"]?["data"] is JsonArray bytes && bytes.Count < 8_000_000) {
-                using var stream = new MemoryStream(bytes.Select(b => checked((byte)b!.GetValue<int>())).ToArray());
-                using var decoded = Image.FromStream(stream); challengeImage = new Bitmap(decoded);
-                Add(new PictureBox { Image = challengeImage, SizeMode = PictureBoxSizeMode.Zoom, Height = 150 });
-            }
-            var field = new TextBox { UseSystemPasswordChar = (input?["secrecy"]?.GetValue<int>() ?? 0) > 0,
-                MaxLength = Math.Clamp(input?["maxLength"]?.GetValue<int>() ?? 1024, 1, 10000) };
-            var selection = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
-            if (kind == "field") Add(field);
-            if (kind == "selection") {
-                foreach (var option in input!["options"]!.AsArray()) selection.Items.Add(option!["label"]!.GetValue<string>() + " " + option["explanation"]?.GetValue<string>());
-                Add(selection);
-            }
-            if (redirect != null) {
-                var open = new Button { Text = "Bankfreigabe im Browser öffnen", Height = 36 };
-                open.Click += (_, _) => Process.Start(new ProcessStartInfo(redirect.AbsoluteUri) { UseShellExecute = true }); Add(open);
-            }
-            var completion = new TaskCompletionSource<BankReply>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var accept = new Button { Text = redirect != null ? "Bankstatus abfragen" : "Bestätigen", Height = 36 };
-            void Validate() => accept.Enabled = kind == "selection" ? selection.SelectedIndex >= 0 : kind != "field" || field.Text.Length >= (input?["minLength"]?.GetValue<int>() ?? 0);
-            field.TextChanged += (_, _) => Validate(); selection.SelectedIndexChanged += (_, _) => Validate(); Validate();
-            accept.Click += (_, _) => completion.TrySetResult(new(false, kind == "selection" ? input!["options"]![selection.SelectedIndex]!["key"]!.GetValue<string>() : field.Text));
-            Add(accept); AcceptButton = accept;
-            var cancel = new Button { Text = "Abbrechen", Height = 32 }; cancel.Click += (_, _) => completion.TrySetResult(new(true)); Add(cancel);
+            var panel = BankDialogs.CreateApprovalPanel(result, redirect, true, -1,
+                reply => { completion.TrySetResult(reply); }, out var accept, out _, out var initialFocus);
+            page.Controls.Add(panel);
+            AcceptButton = accept;
+            initialFocus?.Focus();
             using var registration = lifetime.Token.Register(() => completion.TrySetCanceled(lifetime.Token));
-            if (kind == "field") field.Focus();
             return await completion.Task;
         } finally {
-            AcceptButton = null; ClearPage(); challengeImage?.Dispose();
+            AcceptButton = null; ClearPage();
             if (!lifetime.IsCancellationRequested) RenderStep(4);
         }
     }
@@ -329,11 +292,11 @@ internal sealed class BankSetupWindow : Form
     async Task Perform(Func<Task> action)
     {
         if (busy || lifetime.IsCancellationRequested) return;
-        busy = true; search.Enabled = connect.Enabled = next.Enabled = back.Enabled = false;
+        busy = true; search.Enabled = next.Enabled = back.Enabled = false;
         try { await action(); }
         catch (OperationCanceledException) { setupDiagnostics.Add("Einrichtung abgebrochen"); if (!closeRequested && step is 4 or 9) RenderStep(3); message.Text = "Einrichtung abgebrochen. Keine Kontodaten gespeichert."; }
         catch (Exception e) { setupDiagnostics.Add("Bankaufruf fehlgeschlagen: "+e.GetType().Name); if (step is 4 or 9) RenderStep(3); message.Text = e is YaxiException or InvalidOperationException ? e.Message : "Bankaufruf fehlgeschlagen: " + e.GetType().Name; }
-        finally { busy = false; search.Enabled = connect.Enabled = !lifetime.IsCancellationRequested; back.Enabled = !lifetime.IsCancellationRequested; next.Enabled = !lifetime.IsCancellationRequested && (step != 2 || banks.SelectedItem != null); }
+        finally { busy = false; search.Enabled = !lifetime.IsCancellationRequested; back.Enabled = !lifetime.IsCancellationRequested; next.Enabled = !lifetime.IsCancellationRequested && (step != 2 || banks.SelectedItem != null); }
         if (closeRequested) { Close(); return; }
         if (Connection != null && Accounts.Count > 0) RenderStep(6);
     }
@@ -342,21 +305,21 @@ internal sealed class BankSetupWindow : Form
         if (query.Text.Trim().Length < 2) { message.Text = "Mindestens zwei Zeichen eingeben."; return; }
         var term = query.Text.Trim();
         setupDiagnostics.Add("Banksuche gestartet");
-        stepTitle.Text = "Bank wird gesucht …"; stepSubtitle.Text = "Suche nach deiner Bank oder IBAN"; progress.Value = 1; message.Text = "Banksuche läuft …";
-        using var tickets = new TicketClient(settings); using var client = new YaxiClient(settings.Integration);
+        progress.Value = 1; message.Text = "Banksuche läuft …";
+        using var tickets = new TicketClient(); using var client = new YaxiClient(settings.Integration);
         var ticket = await tickets.IssueAsync("Accounts", null, lifetime.Token);
         var result = await client.CallAsync(new JsonObject { ["op"] = "search", ["ticket"] = ticket, ["term"] = term }, lifetime.Token);
         if (query.Text.Trim() != term) return;
         setupDiagnostics.Add("Banksuche beantwortet");
         banks.DataSource = result["items"]!.AsArray().Select(n => new BankChoice(n!["name"]!.GetValue<string>(), n.AsObject())).ToList();
-        stepTitle.Text = "Bank auswählen"; stepSubtitle.Text = "Wähle deine Bank aus der Liste"; progress.Value = 2; message.Text = $"{banks.Items.Count} Banken gefunden.";
+        progress.Value = 2; message.Text = $"{banks.Items.Count} Banken gefunden.";
     }
     async Task Connect()
     {
         if (banks.SelectedItem is not BankChoice b) return;
         setupDiagnostics.Add("Kontenabruf gestartet");
-        RenderStep(4); stepTitle.Text = "Zugangsdaten"; stepSubtitle.Text = "Gib deine Bankdaten ein und bestätige die Sicherheitsfreigabe"; progress.Value = 3; message.Text = "Konten werden angefordert …";
-        using var tickets = new TicketClient(settings); using var client = new YaxiClient(settings.Integration);
+        RenderStep(4); progress.Value = 3; message.Text = "Konten werden angefordert …";
+        using var tickets = new TicketClient(); using var client = new YaxiClient(settings.Integration);
         var ticket = await tickets.IssueAsync("Accounts", null, lifetime.Token);
         var credentials = new JsonObject { ["connectionId"] = b.Model["id"]!.DeepClone(), ["userId"] = user.Enabled ? user.Text : null, ["password"] = pin.Enabled ? pin.Text : null };
         using var callback = new LoopbackCallback();
@@ -433,43 +396,87 @@ internal static class BankDialogs
     internal static async Task<BankReply> Prompt(IWin32Window owner, Func<JsonObject,CancellationToken,Task<JsonObject>> call, string ticket, LoopbackCallback callback, JsonObject result, CancellationToken cancellation,int selectedMethod=-1)
     {
         cancellation.ThrowIfCancellationRequested();
-        var kind = result["kind"]!.GetValue<string>();
+        var redirect = await ResolveRedirect(call, ticket, callback, result, cancellation);
+        using var form = new Form { Text = "Bankfreigabe", Width = 630, Height = 560, StartPosition = FormStartPosition.CenterParent };
+        BankReply reply = new(true);
+        var panel = CreateApprovalPanel(result, redirect, false, selectedMethod, value => {
+            reply = value;
+            form.DialogResult = DialogResult.OK;
+        }, out var accept, out var cancel, out var initialFocus);
+        form.Controls.Add(panel);
+        form.AcceptButton = accept;
+        form.CancelButton = cancel;
+        form.Shown += (_, _) => initialFocus?.Focus();
+        return form.ShowDialog(owner) == DialogResult.OK ? reply : new(true);
+    }
+
+    internal static async Task<Uri?> ResolveRedirect(Func<JsonObject,CancellationToken,Task<JsonObject>> call, string ticket, LoopbackCallback callback, JsonObject result, CancellationToken cancellation)
+    {
         string? url = result["url"]?.GetValue<string>();
-        if (kind == "redirectHandle")
-        {
+        if (result["kind"]?.GetValue<string>() == "redirectHandle") {
             var registered = await call(new JsonObject { ["op"] = "registerRedirect", ["ticket"] = ticket, ["handle"] = result["handle"]!.DeepClone(), ["redirectUri"] = callback.Uri }, cancellation);
             url = registered["url"]!.GetValue<string>();
         }
-        using var form = new Form { Text = "Bankfreigabe", Width = 630, Height = 560, StartPosition = FormStartPosition.CenterParent };
-        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(20) };
-        panel.Controls.Add(new Label { Text = result["message"]?.GetValue<string>() ?? (url != null ? "Freigabe im Browser durchführen. Anschließend Bankstatus abfragen." : "Bitte die Anforderung Ihrer Bank prüfen und bestätigen."), AutoSize = true, MaximumSize = new Size(550, 0) });
-        MemoryStream? imageStream = null; Image? image = null;
+        if (url == null) return null;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var redirect) || redirect.Scheme != "https")
+            throw new InvalidDataException("Bank lieferte keine HTTPS-Weiterleitung.");
+        return redirect;
+    }
+
+    internal static FlowLayoutPanel CreateApprovalPanel(JsonObject result, Uri? redirect, bool inline, int selectedMethod,
+        Action<BankReply> complete, out Button accept, out Button cancel, out Control? initialFocus)
+    {
+        int width = inline ? 374 : 520;
+        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = inline ? Padding.Empty : new Padding(20) };
         try {
+            void Add(Control control) {
+                control.Width = width;
+                if (inline) control.Margin = new Padding(0, 0, 0, 14);
+                panel.Controls.Add(control);
+            }
+            var input = result["input"];
+            var kind = input?["kind"]?.GetValue<string>();
+            if (inline) Add(new Label { Text = kind == "field" ? "Code eingeben" : "Freigabe angefordert…", AutoSize = true, Font = new Font("Segoe UI", 19, FontStyle.Bold, GraphicsUnit.Pixel) });
+            Add(new Label { Text = result["message"]?.GetValue<string>() ?? (redirect != null ? "Freigabe im Browser durchführen. Anschließend Bankstatus abfragen." : "Bitte die Anforderung Ihrer Bank prüfen und bestätigen."), AutoSize = true, MaximumSize = new Size(width, 0) });
             if (result["image"]?["data"] is JsonArray bytes && bytes.Count < 8_000_000) {
-                imageStream = new(bytes.Select(b => checked((byte)b!.GetValue<int>())).ToArray()); image = Image.FromStream(imageStream);
-                panel.Controls.Add(new PictureBox { Image = image, SizeMode = PictureBoxSizeMode.Zoom, Width = 480, Height = 180 });
+                using var stream = new MemoryStream(bytes.Select(b => checked((byte)b!.GetValue<int>())).ToArray());
+                using var decoded = Image.FromStream(stream);
+                var image = new Bitmap(decoded);
+                var picture = new PictureBox { Image = image, SizeMode = PictureBoxSizeMode.Zoom, Height = inline ? 150 : 180 };
+                picture.Disposed += (_, _) => image.Dispose();
+                Add(picture);
             }
-            var input = result["input"]; var inputKind = input?["kind"]?.GetValue<string>();
-            var field = new TextBox { Width = 520, UseSystemPasswordChar = (input?["secrecy"]?.GetValue<int>() ?? 0) > 0, MaxLength = Math.Min(input?["maxLength"]?.GetValue<int>() ?? 1024, 10000) };
-            var selection = new ComboBox { Width = 520, DropDownStyle = ComboBoxStyle.DropDownList };
-            if (inputKind == "field") panel.Controls.Add(field);
-            if (inputKind == "selection") { foreach (var option in input!["options"]!.AsArray()) selection.Items.Add(option!["label"]!.GetValue<string>() + " " + option["explanation"]?.GetValue<string>()); panel.Controls.Add(selection); }
-            if(selectedMethod>=0&&selectedMethod<selection.Items.Count)selection.SelectedIndex=selectedMethod;
-            if (url != null) {
-                if (!System.Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https") throw new InvalidDataException("Bank lieferte keine HTTPS-Weiterleitung.");
-                var open = new Button { Text = "Bankfreigabe im Browser öffnen", AutoSize = true };
-                open.Click += (_, _) => Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); panel.Controls.Add(open);
+            var field = new TextBox { UseSystemPasswordChar = (input?["secrecy"]?.GetValue<int>() ?? 0) > 0, MaxLength = Math.Clamp(input?["maxLength"]?.GetValue<int>() ?? 1024, 1, 10000) };
+            var selection = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            var options = input?["options"] as JsonArray;
+            if (kind == "field") Add(field);
+            if (kind == "selection") {
+                foreach (var option in options!) selection.Items.Add(option!["label"]!.GetValue<string>() + " " + option["explanation"]?.GetValue<string>());
+                if (selectedMethod >= 0 && selectedMethod < selection.Items.Count) selection.SelectedIndex = selectedMethod;
+                Add(selection);
             }
-            var accept = new Button { Text = url != null ? "Bankstatus abfragen" : "Bestätigen", AutoSize = true };
-            var cancel = new Button { Text = "Abbrechen", AutoSize = true, DialogResult = DialogResult.Cancel };
-            accept.Click += (_, _) => {
-                if (inputKind == "selection" && selection.SelectedIndex < 0) return;
-                if (inputKind == "field" && field.Text.Length < (input?["minLength"]?.GetValue<int>() ?? 0)) return;
-                form.DialogResult = DialogResult.OK;
-            };
-            panel.Controls.Add(accept); panel.Controls.Add(cancel); form.Controls.Add(panel); form.CancelButton = cancel;
-            if (form.ShowDialog(owner) != DialogResult.OK) return new(true);
-            return new(false, inputKind == "selection" ? input!["options"]![selection.SelectedIndex]!["key"]!.GetValue<string>() : field.Text);
-        } finally { image?.Dispose(); imageStream?.Dispose(); }
+            if (redirect != null) {
+                var open = new Button { Text = "Bankfreigabe im Browser öffnen", Height = 36 };
+                open.Click += (_, _) => Process.Start(new ProcessStartInfo(redirect.AbsoluteUri) { UseShellExecute = true });
+                Add(open);
+            }
+            var submit = new Button { Text = redirect != null ? "Bankstatus abfragen" : "Bestätigen", Height = 36 };
+            void Validate() => submit.Enabled = kind == "selection" ? selection.SelectedIndex >= 0 : kind != "field" || field.Text.Length >= (input?["minLength"]?.GetValue<int>() ?? 0);
+            field.TextChanged += (_, _) => Validate();
+            selection.SelectedIndexChanged += (_, _) => Validate();
+            Validate();
+            submit.Click += (_, _) => complete(new(false, kind == "selection" ? options![selection.SelectedIndex]!["key"]!.GetValue<string>() : field.Text));
+            var dismiss = new Button { Text = "Abbrechen", Height = 32, DialogResult = inline ? DialogResult.None : DialogResult.Cancel };
+            if (inline) dismiss.Click += (_, _) => complete(new(true));
+            Add(submit);
+            Add(dismiss);
+            accept = submit;
+            cancel = dismiss;
+            initialFocus = kind == "field" ? field : kind == "selection" ? selection : null;
+            return panel;
+        } catch {
+            panel.Dispose();
+            throw;
+        }
     }
 }

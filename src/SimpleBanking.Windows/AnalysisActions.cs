@@ -67,7 +67,15 @@ internal sealed partial class MainWindow
         if(next.Length<6){MessageBox.Show(this,"Bitte mindestens 6 Zeichen eingeben.");return;}
         if(Prompt("App-Passwort bestätigen","Neues Passwort wiederholen",true)!=next){MessageBox.Show(this,"Die Passwörter stimmen nicht überein.");return;}
         if(epoch!=Volatile.Read(ref securityEpoch)||!Unlocked)return;
-        try{Hello.Disable();store.Save(data,next);password=next;status.Text="App-Passwort geändert";MessageBox.Show(this,"Passwort geändert. Falls gewünscht, Windows Hello unter Sicherheit neu einrichten.");}catch(IOException){MessageBox.Show(this,"Das Passwort konnte nicht gespeichert werden. Das bisherige Passwort bleibt gültig.");}
+        try{store.Save(data,next);}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+        {MessageBox.Show(this,"Das Passwort konnte nicht gespeichert werden. Das bisherige Passwort bleibt gültig.");return;}
+        password=next;
+        status.Text="App-Passwort geändert";
+        try{Hello.Disable();}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {MessageBox.Show(this,"Das neue Passwort gilt bereits. Windows Hello konnte nicht zurückgesetzt werden. Nutze das neue Passwort.");return;}
+        MessageBox.Show(this,"Passwort geändert. Falls gewünscht, Windows Hello unter Sicherheit neu einrichten.");
     }
     internal void OpenDashboard(int tab=0,bool fixedCosts=false){if(!RequireUnlocked())return;if(dashboardWindow==null||dashboardWindow.IsDisposed)dashboardWindow=new DashboardWindow(this,tab);else dashboardWindow.ShowTab(tab);if(fixedCosts)dashboardWindow.ShowFixedCosts();dashboardWindow.Show(this);dashboardWindow.Activate();}
     internal IEnumerable<Entry> MatchRule(AssignmentRule rule,IEnumerable<Entry> entries){var list=entries.ToArray();var frequencies=list.GroupBy(e=>e.AccountId).SelectMany(g=>RecurringCosts.Analyze(g).SelectMany(p=>p.EntryIds.Select(id=>(Key:g.Key+"/"+id,Frequency:p.Frequency)))).GroupBy(p=>p.Key).ToDictionary(g=>g.Key,g=>g.First().Frequency);return list.Where(e=>AssignmentRules.Matches(rule,e,frequencies.TryGetValue(e.AccountId+"/"+e.Id,out var f)?f:null));}

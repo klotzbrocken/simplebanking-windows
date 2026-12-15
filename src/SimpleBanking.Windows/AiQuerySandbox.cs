@@ -11,7 +11,7 @@ internal static class AiQuerySandbox
 {
     internal const string Schema="llm_tx(date TEXT, amount REAL, currency TEXT, merchant TEXT, purpose TEXT, category TEXT). Only booked transactions of the selected account. No IBAN or other tables. SQLite SELECT only, no recursive queries; limit 200. Amount is signed; expenses are negative. Dates use yyyy-MM-dd.";
     internal static string Validate(string sql){
-        sql=sql.Trim();if(sql.StartsWith("```")){int start=sql.IndexOf('\n');if(start>=0)sql=sql[(start+1)..].TrimEnd('`','\r','\n',' ');}sql=sql.Trim().TrimEnd(';').Trim();
+        sql=AiAssistant.UnwrapCodeBlock(sql).TrimEnd(';').Trim();
         if(sql.Length==0||sql.Length>4000||sql.Contains(';')||!Regex.IsMatch(sql,@"\ASELECT\b",RegexOptions.IgnoreCase)||!Regex.IsMatch(sql,@"\bllm_tx\b",RegexOptions.IgnoreCase))throw new InvalidDataException("Nur eine SELECT-Abfrage auf llm_tx ist erlaubt.");
         return sql;
     }

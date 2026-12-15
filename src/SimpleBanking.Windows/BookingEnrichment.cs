@@ -5,6 +5,9 @@ internal static class BookingEnrichment
     internal static bool HasLocalData(Entry e)=>e.Read||e.Flagged||e.Note.Length>0||e.Attachments?.Count>0||e.ReminderAt!=null||e.CustomLogo!=null||e.CategoryManual||e.MerchantOverride!=null||e.ToDo!=null||e.Category is not ("" or "Unkategorisiert");
     internal static (List<Entry> Entries,List<Entry> Unmatched) Refresh(IEnumerable<Entry> existing,IEnumerable<Entry> orphaned,IEnumerable<Entry> incoming,string accountId,DateOnly from,DateOnly to) {
         var old=existing.ToList();var priorOrphans=orphaned.ToList();var rows=incoming.ToList();var unmatched=new List<Entry>();
+        if(rows.Count==0)return (old,priorOrphans);
+        var earliest=rows.Min(e=>e.Date);
+        if(earliest>from)from=earliest;
         // Match against the latest complete account state, including future rows.
         var matched=new HashSet<string>();
         var currentVersions=rows.Select(BankBookingVersions.Key).OfType<BankBookingVersions.Identity>().ToHashSet();

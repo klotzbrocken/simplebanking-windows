@@ -11,15 +11,6 @@ internal sealed partial class MainWindow
     bool bankBusy;
     internal event Action<string>? BankApprovalNeeded;
     readonly BankReadAccess bankReadAccess=new();
-    void ConfigureYaxi()
-    {
-        if (!RequireUnlocked() || demo || bankBusy) return;
-        var choice = MessageBox.Show(this, "Yaxi-Integrationsumgebung verwenden?\nJa: Integration. Nein: Produktivbanken.", "Umgebung", MessageBoxButtons.YesNoCancel);
-        if (choice == DialogResult.Cancel) return;
-        bool integration = choice == DialogResult.Yes;
-        if (data.Connections.Count > 0 && data.Yaxi?.Integration != integration) { MessageBox.Show(this, "Die Umgebung eines bestehenden Kontobestands kann nicht gewechselt werden."); return; }
-        data.Yaxi = new(integration); Save(); status.Text = "Yaxi-Umgebung gespeichert. Die App erstellt Tickets lokal wie die Mac-Version.";
-    }
     internal void ExitDemoMode()
     {
         if(!demo||bankBusy)return;
@@ -64,16 +55,44 @@ internal sealed partial class MainWindow
     }
     void RefreshBank() => RefreshBankRange(null);
     void RefreshBankInBackground() => RefreshBankRange(null,false);
+    bool refreshBatchActive;
     async void RefreshBankRange(DateOnly? historyFrom,bool allowInteractive=true)
     {
-        if (!RequireUnlocked() || bankBusy || SelectedAccount is not { } account) return;
-        if (demo) { status.Text = "Demo-Daten · Kein Netzwerkaufruf."; return; }
+        if(refreshBatchActive||bankBusy||!RequireUnlocked())return;
+        if(demo){status.Text="Demo-Daten · Kein Netzwerkaufruf.";return;}
+        Account[] targets=unifiedAccounts?data.Accounts.ToArray():SelectedAccount is {} account?[account]:[];
+        var session = data;
+        var epoch = securityEpoch;
+        refreshBatchActive=true;
+        try
+        {
+            int refreshed=0;
+            foreach(var target in targets)
+            {
+                if(!Unlocked||bankBusy||epoch!=securityEpoch||!ReferenceEquals(session,data))break;
+                if(await RefreshAccount(target,historyFrom,allowInteractive))refreshed++;
+            }
+            if(targets.Length>1&&Unlocked&&epoch==securityEpoch&&ReferenceEquals(session,data))
+                status.Text=$"{refreshed} von {targets.Length} Konten aktualisiert."+
+                    (refreshed<targets.Length?" Bitte Hinweise zur Bankfreigabe prüfen.":"");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            if (Unlocked) status.Text = "Bankabruf nicht vollständig gespeichert.";
+        }
+        finally{refreshBatchActive=false;}
+    }
+
+    async Task<bool> RefreshAccount(Account account,DateOnly? historyFrom,bool allowInteractive)
+    {
+
+
         if (data.Yaxi is not { } settings || data.Connections.FirstOrDefault(c => c.Id == account.ConnectionId) is not { } connection)
-        { if(allowInteractive)MessageBox.Show(this, "Bankverbindung oder Yaxi-Konfiguration fehlt."); return; }
-        if(!allowInteractive&&connection.ApprovalRequired)return;
-        bankBusy = true; accounts.Enabled = false;HashSet<string> categorizeIds=[];
+        { if(allowInteractive)MessageBox.Show(this, "Bankverbindung oder Yaxi-Konfiguration fehlt."); return false; }
+        if(!allowInteractive&&connection.ApprovalRequired)return false;
+        bankBusy = true; accounts.Enabled = false;HashSet<string> categorizeIds=[];bool refreshedAccount=false;
         try {
-            using var client = new YaxiClient(settings.Integration); using var tickets = new TicketClient(settings); using var callback = new LoopbackCallback();
+            using var client = new YaxiClient(settings.Integration); using var tickets = new TicketClient(); using var callback = new LoopbackCallback();
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));bankCancellation=timeout;
             var flow = new BankFlow(client);
             async Task<JsonObject> Run(string service, JsonObject request, JsonNode? ticketData = null) {
@@ -123,6 +142,7 @@ internal sealed partial class MainWindow
             Populate(); if(hasNewBookings)NewBookings?.Invoke();
             if (data.DirectDebitWatchEnabled && debitAlerts.Count > 0) DirectDebitsDetected?.Invoke(debitAlerts);
             status.Text = "Aktualisiert · " + DateTime.Now.ToString("g") + ".";
+            refreshedAccount=true;
             categorizeIds=entries.Where(e=>!previous.ContainsKey(e.Id)).Select(e=>e.Id).ToHashSet();
         }
         catch (BankApprovalRequiredException) {
@@ -134,6 +154,7 @@ internal sealed partial class MainWindow
         catch (Exception e) { status.Text = e is YaxiException or InvalidDataException or OperationCanceledException ? e.Message : "Bankabruf fehlgeschlagen: " + e.GetType().Name; Populate(); }
         finally { bankBusy = false; bankCancellation=null; accounts.Enabled = true; if(forceLockPending){forceLockPending=false;Lock();} }
         await AutomaticallyCategorize(account.Id,categorizeIds);
+        return refreshedAccount;
     }
 }
 
