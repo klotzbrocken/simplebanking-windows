@@ -30,7 +30,26 @@ internal sealed partial class MainWindow
     internal void OpenPayments(){
         if(!RequireUnlocked())return;using var window=new Form{Text=demo?"simplesend · Demo-Journal":"simplesend · Zahlungsjournal",ClientSize=new Size(790,490),StartPosition=FormStartPosition.CenterParent,Font=Font};var table=DashboardWindow.Table(["Datum","Empfänger","Betrag","Status"]);
         void Reload(){table.Rows.Clear();foreach(var p in data.Payments.OrderByDescending(p=>p.CreatedAt)){int i=table.Rows.Add(p.CreatedAt.LocalDateTime.ToString("g"),p.Draft.Name,UiFormat.Money(p.Draft.Amount,"EUR"),p.State+(p.Demo?" · DEMO":""));table.Rows[i].Tag=p;}}
-        var actions=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true};actions.Controls.Add(DashboardWindow.ActionButton("Geld senden",()=>{Transfer();Reload();}));actions.Controls.Add(DashboardWindow.ActionButton("Vorlagen",OpenPaymentTemplates));actions.Controls.Add(DashboardWindow.ActionButton("Details",()=>{if(table.CurrentRow?.Tag is PaymentRecord p)MessageBox.Show(window,p.Draft.Name+"\n"+p.Draft.Iban+"\n"+UiFormat.Money(p.Draft.Amount,"EUR")+"\n"+p.Draft.Purpose+"\nAusführung: "+(p.Draft.Date?.ToString("dd.MM.yyyy")??"sofort")+"\nEnd-to-End-ID: "+p.Id+"\n"+p.State+(p.OutcomeDetail is {} detail?"\n"+detail:""),"Zahlungsauftrag");}));window.Controls.Add(table);window.Controls.Add(actions);Reload();window.ShowDialog(this);
+        var actions=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true};actions.Controls.Add(DashboardWindow.ActionButton("Geld senden",()=>{Transfer();Reload();}));actions.Controls.Add(DashboardWindow.ActionButton("Vorlagen",OpenPaymentTemplates));actions.Controls.Add(DashboardWindow.ActionButton("Details",()=>{if(table.CurrentRow?.Tag is PaymentRecord p)MessageBox.Show(window,p.Draft.Name+"\n"+p.Draft.Iban+"\n"+UiFormat.Money(p.Draft.Amount,"EUR")+"\n"+p.Draft.Purpose+"\nAusführung: "+(p.Draft.Date?.ToString("dd.MM.yyyy")??"sofort")+"\nEnd-to-End-ID: "+p.Id+"\n"+p.State+(p.OutcomeDetail is {} detail?"\n"+detail:""),"Zahlungsauftrag");}));var verify=DashboardWindow.ActionButton("Bei der Bank geprüft: nicht ausgeführt",()=>
+        {
+            if(bankBusy||!Unlocked||table.CurrentRow?.Tag is not PaymentRecord selected||!IsUnresolvedPayment(selected))return;
+            if(MessageBox.Show(window,"Nur bestätigen, wenn die Bank den Auftrag nachweislich nicht ausgeführt hat. Gleiche Zahlungen sind danach wieder möglich.","Zahlungsstatus bestätigen",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            int index=data.Payments.FindIndex(p=>p.Id==selected.Id&&IsUnresolvedPayment(p));
+            if(bankBusy||!Unlocked||index<0)return;
+            var old=data.Payments[index];
+            var roundups=data.Roundups.ToList();
+            data.Payments[index]=old with{State="Fehlgeschlagen",OutcomeDetail="Bei der Bank geprüft: nicht ausgeführt."};
+            UpdateRoundupPayment(old.Draft,"Fehlgeschlagen");
+            try{Save();}
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException)
+            {data.Payments[index]=old;data.Roundups=roundups;MessageBox.Show(window,"Der Zahlungsstatus konnte nicht gespeichert werden.");return;}
+            Reload();
+        });
+        actions.Controls.Add(verify);
+        void UpdateVerify()=>verify.Enabled=!bankBusy&&Unlocked&&table.CurrentRow?.Tag is PaymentRecord p&&IsUnresolvedPayment(p);
+        table.SelectionChanged+=(_,_)=>UpdateVerify();
+        window.Activated+=(_,_)=>UpdateVerify();
+        window.Controls.Add(table);window.Controls.Add(actions);Reload();UpdateVerify();window.ShowDialog(this);
     }
     internal void OpenPaymentTemplates(){
         if(!RequireUnlocked())return;using var window=new Form{Text="simplesend · Vorlagen",ClientSize=new Size(650,420),StartPosition=FormStartPosition.CenterParent,Font=Font};var table=DashboardWindow.Table(["Vorlage","Empfänger","Betrag"]);
@@ -42,18 +61,19 @@ internal sealed partial class MainWindow
     void EditTransfer(TransferDraft? initial,bool scheduled=false){
         if(!RequireUnlocked())return;var account=initial==null?SelectedAccount:data.Accounts.FirstOrDefault(a=>a.Id==initial.AccountId);if(account==null)return;if(account.Currency!="EUR"){MessageBox.Show(this,"simplesend unterstützt SEPA-Überweisungen in EUR. Bitte ein EUR-Konto auswählen.");return;}
         if(scheduled&&initial==null)initial=new(account.Id,"","",0,"",DateOnly.FromDateTime(DateTime.Today.AddDays(1)));
+        var loadedDraft=data.Drafts.FirstOrDefault(saved=>ReferenceEquals(saved,initial));
         if(sidebarOpen&&initial?.RoundupId==null&&Visible)
         {
-            OpenSidebarTransfer(account,initial);
+            OpenSidebarTransfer(account,initial,loadedDraft);
             return;
         }
         using var form=new TransferWindow(account,initial,demo);if(form.ShowDialog(this)!=DialogResult.OK){if(initial!=null)ReleaseRoundup(initial);return;}
-        CommitTransfer(form);
+        CommitTransfer(form,loadedDraft);
     }
-    void CommitTransfer(TransferWindow form){
+    void CommitTransfer(TransferWindow form,TransferDraft? loadedDraft){
         if(!Unlocked||form.Draft is not {} draft)return;
         if(form.SaveTemplate){ReleaseRoundup(draft);draft=draft with{RoundupId=null,InstantOnly=false};string? name=Prompt("Vorlage speichern","Name der Vorlage");if(!string.IsNullOrWhiteSpace(name)){data.PaymentTemplates.Add(new(Guid.NewGuid().ToString("N"),name,draft));Save();}return;}
-        if(!form.SendRequested){ReleaseRoundup(draft);draft=draft with{RoundupId=null};data.Drafts.Add(draft);Save();status.Text="Überweisungsentwurf gespeichert";return;}SendPayment(draft);
+        if(!form.SendRequested){ReleaseRoundup(draft);draft=draft with{RoundupId=null};data.Drafts.Add(draft);Save();status.Text="Überweisungsentwurf gespeichert";return;}SendPayment(draft,loadedDraft);
     }
     internal static (string State,string Detail) PaymentFailure(Exception error) => error switch
     {
@@ -68,20 +88,47 @@ internal sealed partial class MainWindow
         _ => ("Ausgang unklar", "Prüfe das Zahlungsjournal und die Umsätze bei deiner Bank, bevor du erneut sendest.")
     };
 
-    async void SendPayment(TransferDraft draft)=>await SubmitPayment(draft,false);
-    internal async Task<string> SubmitPayment(TransferDraft draft,bool inlineConfirmed,Action<string>? progress=null){
-        if(!RequireUnlocked()||bankBusy)return "Nicht gesendet: Konto gesperrt oder Bankvorgang läuft.";var account=data.Accounts.SingleOrDefault(a=>a.Id==draft.AccountId);if(account==null||account.Currency!="EUR"||BankingRules.Validate(draft)!=null)return "Nicht gesendet: Überweisungsdaten ungültig.";
-        if(data.Payments.Any(p=>!p.Demo&&p.Draft==draft&&p.State is "Übermittlung begonnen" or "Ausgang unklar")){const string unclear="Bankausgang unklar. Bitte zuerst direkt bei der Bank prüfen. Es wird nicht erneut gesendet.";if(!inlineConfirmed)MessageBox.Show(this,unclear);return unclear;}
+    async void SendPayment(TransferDraft draft,TransferDraft? loadedDraft)
+    {
+        status.Text=await SubmitPayment(draft,false,loadedDraft:loadedDraft);
+    }
+
+    internal static bool IsUnresolvedPayment(PaymentRecord payment)=>
+        !payment.Demo&&payment.State is "Übermittlung begonnen" or "Ausgang unklar";
+
+    internal static void ConsumeDraft(List<TransferDraft> drafts,TransferDraft? original)
+    {
+        if(original==null)return;
+        int index=drafts.FindIndex(draft=>ReferenceEquals(draft,original));
+        if(index>=0)drafts.RemoveAt(index);
+    }
+    internal async Task<string> SubmitPayment(TransferDraft draft,bool inlineConfirmed,Action<string>? progress=null,TransferDraft? loadedDraft=null,Func<bool>? confirm=null){
+        if(!RequireUnlocked()||bankBusy||refreshBatchActive)return "Nicht gesendet: Konto gesperrt oder Bankvorgang läuft.";var account=data.Accounts.SingleOrDefault(a=>a.Id==draft.AccountId);if(account==null||account.Currency!="EUR"||BankingRules.Validate(draft)!=null)return "Nicht gesendet: Überweisungsdaten ungültig.";
+        if(data.Payments.Any(p=>IsUnresolvedPayment(p)&&p.Draft==draft)){const string unclear="Bankausgang unklar. Bitte zuerst direkt bei der Bank prüfen. Es wird nicht erneut gesendet.";if(!inlineConfirmed)MessageBox.Show(this,unclear);return unclear;}
         if(draft.RoundupId is {} roundupId&&!data.Roundups.Any(p=>p.Id==roundupId&&p.AccountId==draft.AccountId&&p.Amount==draft.Amount&&p.SavingsIban==draft.Iban&&p.Recipient==draft.Name&&p.State=="Vorbereitet"))return "Nicht gesendet: Auftrag ist nicht mehr vorbereitet.";
-        if(!inlineConfirmed&&MessageBox.Show(this,(demo?"DEMO — keine echte Zahlung\n\n":"Überweisung verbindlich bei der Bank einreichen?\n\n")+draft.Name+"\n"+draft.Iban+"\n"+UiFormat.Money(draft.Amount,"EUR")+"\n"+draft.Purpose+"\nProdukt: "+(draft.InstantOnly?"Nur Echtzeit":"Echtzeit mit SEPA-Fallback")+"\nAusführung: "+(draft.Date?.ToString("dd.MM.yyyy")??"sofort"),"simplesend · Prüfen",MessageBoxButtons.OKCancel)!=DialogResult.OK){ReleaseRoundup(draft);return "Abgebrochen · nichts gesendet.";}
+        var session=data;
+        var epoch=securityEpoch;
+        bool Confirm()=>MessageBox.Show(this,(demo?"DEMO — keine echte Zahlung\n\n":"Überweisung verbindlich bei der Bank einreichen?\n\n")+draft.Name+"\n"+draft.Iban+"\n"+UiFormat.Money(draft.Amount,"EUR")+"\n"+draft.Purpose+"\nProdukt: "+(draft.InstantOnly?"Nur Echtzeit":"Echtzeit mit SEPA-Fallback")+"\nAusführung: "+(draft.Date?.ToString("dd.MM.yyyy")??"sofort"),"simplesend · Prüfen",MessageBoxButtons.OKCancel)==DialogResult.OK;
+        if(!inlineConfirmed&&!(confirm??Confirm)())
+        {
+            if(Unlocked&&ReferenceEquals(session,data))ReleaseRoundup(draft);
+            return "Abgebrochen · nichts gesendet.";
+        }
+        if(!Unlocked||bankBusy||refreshBatchActive||epoch!=securityEpoch||!ReferenceEquals(session,data))
+        {
+            if(Unlocked&&!bankBusy&&ReferenceEquals(session,data))ReleaseRoundup(draft);
+            return "Nicht gesendet: Konto gesperrt oder Bankvorgang läuft.";
+        }
+        if(data.Payments.Any(p=>IsUnresolvedPayment(p)&&p.Draft==draft))
+            return "Bankausgang unklar. Bitte zuerst direkt bei der Bank prüfen.";
         var record=new PaymentRecord("SB"+Guid.NewGuid().ToString("N")[..30],draft,DateTimeOffset.UtcNow,"Vorbereitet",demo);
-        if(demo){UpdateRoundupPayment(draft,"Auszahlung simuliert");data.Payments.Add(record with{State=draft.Date.HasValue?"Terminauftrag simuliert":"Bankannahme simuliert"});status.Text="DEMO · Auftrag simuliert · kein Netzwerkaufruf";if(!inlineConfirmed)OpenPayments();return status.Text;}
+        if(demo){ConsumeDraft(data.Drafts,loadedDraft);UpdateRoundupPayment(draft,"Auszahlung simuliert");data.Payments.Add(record with{State=draft.Date.HasValue?"Terminauftrag simuliert":"Bankannahme simuliert"});status.Text="DEMO · Auftrag simuliert · kein Netzwerkaufruf";if(!inlineConfirmed)OpenPayments();return status.Text;}
         if(data.Yaxi is not {} settings||data.Connections.FirstOrDefault(c=>c.Id==account.ConnectionId) is not {} connection){ReleaseRoundup(draft);const string missing="Nicht gesendet: Für dieses Konto fehlt eine aktive Bankverbindung.";if(!inlineConfirmed)MessageBox.Show(this,missing);return missing;}
-        bankBusy=true;bool began=false;string outcome="";try{
+        bankBusy=true;bool began=false,accepted=false;string outcome="";try{
             using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(15));bankCancellation=timeout;
             var keys=EmbeddedYaxiKeys.Load();if(string.IsNullOrWhiteSpace(keys.TransferKeyId)||string.IsNullOrWhiteSpace(keys.TransferSecretBase64))throw new InvalidOperationException("Das separate simplesend-Transfer-Schlüsselpaar fehlt in diesem Build.");
             await SimpleSendLicense.Validate(data.SimpleSendLicense??"",timeout.Token);timeout.Token.ThrowIfCancellationRequested();
-            using var client=new YaxiClient(settings.Integration);using var tickets=new TicketClient(settings);using var callback=new LoopbackCallback();string ticket=await tickets.IssueTransferAsync(true,timeout.Token);
+            using var client=new YaxiClient(settings.Integration);using var tickets=new TicketClient();using var callback=new LoopbackCallback();string ticket=await tickets.IssueTransferAsync(true,timeout.Token);
             record=record with{State="Übermittlung begonnen",TicketId=TicketClient.DecodeJwt(ticket)["data"]?["id"]?.GetValue<string>()};data.Payments.Add(record);UpdateRoundupPayment(draft,"Übermittlung begonnen");Save();began=true;
             var request=new JsonObject{["op"]="transfer",["instantOnly"]=draft.InstantOnly,["ticket"]=ticket,["debtorIban"]=account.Iban,["debtorCurrency"]="EUR",["credentials"]=new JsonObject{["connectionId"]=connection.ProviderId,["userId"]=connection.UserId,["password"]=connection.Password,["connectionData"]=connection.ConnectionData==null?null:JsonSerializer.SerializeToNode(connection.ConnectionData)},["transfer"]=new JsonObject{["amount"]=draft.Amount.ToString("0.00",CultureInfo.InvariantCulture),["currency"]="EUR",["iban"]=draft.Iban,["name"]=draft.Name,["purpose"]=draft.Purpose,["endToEndId"]=record.Id}};
             if(draft.Date is {} date)request["executionUnix"]=new DateTimeOffset(date.ToDateTime(new TimeOnly(12),DateTimeKind.Local)).ToUnixTimeSeconds();
@@ -90,10 +137,13 @@ internal sealed partial class MainWindow
                 ReportApproval(r["message"]?.ToString()??"Bankfreigabe erforderlich …");
                 return PromptBankApproval(connection,client,ticket,callback,r,timeout.Token);
             },timeout.Token,approvalProgress:ReportApproval);
+            accepted=true;
             if(response["connectionData"] is JsonArray){var index=data.Connections.FindIndex(c=>c.Id==connection.Id);data.Connections[index]=BankReadAccess.UpdatedConsent(connection,response);}
-            data.Payments[data.Payments.FindIndex(p=>p.Id==record.Id)]=record with{State="Von Bank angenommen"};UpdateRoundupPayment(draft,"Übertragen");Save();status.Text="Überweisungsauftrag von der Bank angenommen";outcome=status.Text;
+            data.Payments[data.Payments.FindIndex(p=>p.Id==record.Id)]=record with{State="Von Bank angenommen"};UpdateRoundupPayment(draft,"Übertragen");ConsumeDraft(data.Drafts,loadedDraft);Save();status.Text="Überweisungsauftrag von der Bank angenommen";outcome=status.Text;
         }catch(Exception ex){
-            if(began){
+            if(accepted){
+                status.Text="Die Bank hat den Auftrag angenommen. Der lokale Stand konnte nicht vollständig gespeichert werden. Bitte Zahlungsjournal und Bank prüfen.";
+            }else if(began){
                 var (state,detail)=PaymentFailure(ex);
                 data.Payments[data.Payments.FindIndex(p=>p.Id==record.Id)]=record with{State=state,OutcomeDetail=detail};
                 UpdateRoundupPayment(draft,state);

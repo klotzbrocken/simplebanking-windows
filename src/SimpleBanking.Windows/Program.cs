@@ -619,8 +619,8 @@ internal sealed partial class MainWindow : Form
         string? TryUnlock(string value,bool enroll) {
             if(epoch!=Volatile.Read(ref securityEpoch))return "Die Sitzung wurde gesperrt. Bitte erneut öffnen.";
             try { UnlockVault(value); if(epoch!=Volatile.Read(ref securityEpoch)){Lock();return "Die Sitzung wurde gesperrt.";} }
-            catch(System.Security.Cryptography.CryptographicException){return "Falsches Master-Passwort oder beschädigter Tresor.";}
-            catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException){return "Der Tresor konnte nicht gelesen werden.";}
+            catch(System.Security.Cryptography.CryptographicException){return "Falsches Master-Passwort oder beschädigter Tresor. Wenn das Passwort stimmt, kann die Sicherung vault.sbw.previous im Tresorordner helfen.";}
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException){return "Der Tresor konnte nicht gelesen werden.";}
             if(enroll&&!HelloEnabled) {
                 try{Hello.Enable(value,Handle);if(epoch!=Volatile.Read(ref securityEpoch)){Hello.Disable();return "Die Sitzung wurde gesperrt.";}}
                 catch(Exception e) when(e is System.Security.Cryptography.CryptographicException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException or OperationCanceledException){if(!HelloVault.Canceled(e))MessageBox.Show(this,"Entsperrt. Windows Hello konnte nicht eingerichtet werden. Du kannst es später unter Einstellungen → Sicherheit erneut versuchen.","Windows Hello");}
@@ -711,7 +711,7 @@ internal sealed partial class MainWindow : Form
             if (!demo && password != null) store.Save(restored, password);
             data = restored; Populate(); status.Text = "Sicherung wiederhergestellt.";
         }
-        catch (Exception e) when (e is System.Security.Cryptography.CryptographicException or IOException or System.Text.Json.JsonException)
+        catch (Exception e) when (e is System.Security.Cryptography.CryptographicException or IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException)
         { MessageBox.Show(this, "Sicherung ungültig, beschädigt oder Passwort falsch. Vorhandene Daten wurden nicht ersetzt."); }
     }
     void RestoreInitialBackup()
@@ -723,7 +723,7 @@ internal sealed partial class MainWindow : Form
         try {
             var restored = EncryptedStore.Decrypt(File.ReadAllBytes(dialog.FileName), p);
             store.Save(restored, p); data = restored; password = p; Populate(); status.Text = "Sicherung wiederhergestellt.";
-        } catch (Exception e) when (e is System.Security.Cryptography.CryptographicException or IOException or System.Text.Json.JsonException) {
+        } catch (Exception e) when (e is System.Security.Cryptography.CryptographicException or IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException) {
             MessageBox.Show(this, "Sicherung ungültig, beschädigt oder Passwort falsch.");
         }
     }

@@ -66,7 +66,7 @@ public sealed record StandingOrder(string Recipient,decimal Amount,string Curren
         var amount=row["amount"]??throw new InvalidDataException("Betrag des Dauerauftrags fehlt.");
         var frequency=row["frequency"];
         return new(row["creditor"]?["name"]?.GetValue<string>()??"Unbekannter Empfänger",
-            decimal.Abs(decimal.Parse(Required(amount,"amount"),CultureInfo.InvariantCulture)),
+            decimal.Abs(BankAmount.Parse(Required(amount,"amount"))),
             Required(amount,"currency"),DateOnly.ParseExact(Required(row,"startDate"),"yyyy-MM-dd",CultureInfo.InvariantCulture),
             row["endDate"] is {} end?DateOnly.ParseExact(end.GetValue<string>(),"yyyy-MM-dd",CultureInfo.InvariantCulture):null,
             frequency?["days"]?.GetValue<int>(),frequency?["months"]?.GetValue<int>(),
@@ -171,7 +171,7 @@ internal sealed partial class MainWindow
         try
         {
             using var client=new StandingOrdersClient(settings.Integration);
-            using var tickets=new TicketClient(settings);
+            using var tickets=new TicketClient();
             using var callback=new LoopbackCallback();
             string ticket=await tickets.IssueAsync("StandingOrders",
                 new JsonObject{["account"]=new JsonObject{["iban"]=account.Iban,["currency"]=account.Currency}},timeout.Token);

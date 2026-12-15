@@ -258,6 +258,24 @@ internal static class UiReview
         Descendants(quick).OfType<Button>().Single(b=>b.Text=="Prüfen").PerformClick();
         Descendants(quick).OfType<Button>().Single(b=>b.Text=="Demo simulieren").PerformClick();Application.DoEvents();
         if(fixtureData.Payments.Count!=paymentCount+1||!fixtureData.Payments.Last().Demo||quick.Busy)throw new InvalidOperationException("Inline demo must record exactly one simulated payment.");
+        var editedDraft = fixtureData.Payments.Last().Draft with { Purpose = "Audit fixture" };
+        var originalDraft = editedDraft with { Purpose = "Saved draft" };
+        fixtureData.Drafts.Add(originalDraft);
+        var bankBusyField = typeof(MainWindow).GetField("bankBusy", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        string blocked;
+        try {
+            blocked = main.SubmitPayment(editedDraft, false, loadedDraft: originalDraft, confirm: () => {
+                bankBusyField.SetValue(main, true);
+                return true;
+            }).GetAwaiter().GetResult();
+        } finally {
+            bankBusyField.SetValue(main, false);
+        }
+        if (!blocked.StartsWith("Nicht gesendet") || fixtureData.Payments.Count != paymentCount + 1 || !fixtureData.Drafts.Any(draft => ReferenceEquals(draft, originalDraft)))
+            throw new InvalidOperationException("A bank operation starting during confirmation must prevent sending and keep the draft.");
+        main.SubmitPayment(editedDraft, true, loadedDraft: originalDraft).GetAwaiter().GetResult();
+        if (fixtureData.Payments.Count != paymentCount + 2 || fixtureData.Drafts.Any(draft => ReferenceEquals(draft, originalDraft)))
+            throw new InvalidOperationException("Successful simulated send must remove the original draft, even if it was edited.");
         Capture(flyout,"quick-send-result");main.SelectFlyoutAccount(1);
         if(Descendants(quick).OfType<TextBox>().Any(t=>t.AccessibleName is "Empfänger" or "IBAN" or "Verwendungszweck"&&t.Text.Length>0))throw new InvalidOperationException("Quick Send retained another account's recipient.");
         main.SelectAllAccounts();if(Descendants(flyout).OfType<QuickSendPanel>().Any())throw new InvalidOperationException("Quick Send remains available without a single source account.");main.SelectFlyoutAccount(0);

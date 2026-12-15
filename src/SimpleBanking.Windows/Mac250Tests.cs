@@ -41,6 +41,30 @@ internal static class Mac250Tests
                 .All(group=>group.Select(DirectDebitWatch.Creditor).Distinct().Count()==1));
         });
 
+        test("Partial and empty bank responses preserve earlier statements", () =>
+        {
+            var today=new DateOnly(2026,12,15);
+            var old=new Entry("old","a",today.AddMonths(-6),-50,"EUR","Import","","");
+            var recent=old with{Id="recent",Date=today};
+            var orphan=old with{Id="orphan",Note="Keep"};
+            var empty=BookingEnrichment.Refresh([old],[orphan],[],"a",today.AddYears(-1),today);
+            Check(empty.Entries.SequenceEqual([old])&&empty.Unmatched.SequenceEqual([orphan]));
+            var partial=BookingEnrichment.Refresh([old],[],[recent],"a",today.AddYears(-1),today);
+            Check(partial.Entries.Any(e=>e.Id==old.Id)&&partial.Entries.Any(e=>e.Id==recent.Id));
+        });
+
+        test("Payment consumes the original draft and only unresolved attempts block retries", () =>
+        {
+            var original=DemoData.Create().Payments[0].Draft;
+            var other=original with{Amount=original.Amount+1};
+            var edited=original with{Amount=original.Amount+2};
+            List<TransferDraft> drafts=[other,original];
+            MainWindow.ConsumeDraft(drafts,original);
+            Check(drafts.SequenceEqual([other]));
+            var payment=new PaymentRecord("test",edited,DateTimeOffset.UtcNow,"Ausgang unklar",false);
+            Check(MainWindow.IsUnresolvedPayment(payment));
+            Check(!MainWindow.IsUnresolvedPayment(payment with{State="Fehlgeschlagen"}));
+        });
         test("Bank refresh drops outdated copies and preserves annotated and co-delivered copies", () =>
         {
             var day = new DateOnly(2026, 12, 1);

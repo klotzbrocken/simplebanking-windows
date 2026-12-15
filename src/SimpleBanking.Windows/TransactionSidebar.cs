@@ -22,7 +22,7 @@ internal sealed partial class MainWindow
     DashboardWindow? sidebarDashboard;
     TransferWindow? sidebarTransfer;
 
-    void OpenSidebarTransfer(Account account,TransferDraft? initial)
+    void OpenSidebarTransfer(Account account,TransferDraft? initial,TransferDraft? loadedDraft)
     {
         CloseSidebarDashboard();
         var form=new TransferWindow(account,initial,demo)
@@ -33,7 +33,7 @@ internal sealed partial class MainWindow
         void Complete()
         {
             CloseSidebarDashboard();
-            CommitTransfer(form);
+            CommitTransfer(form,loadedDraft);
         }
         form.EmbeddedCompleted+=Complete;
         form.UseEmbeddedLayout();

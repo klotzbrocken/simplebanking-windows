@@ -24,10 +24,9 @@ internal static class NativeYaxi
     internal static extern void Free(IntPtr pointer);
 }
 
-public sealed class YaxiException(string type, string message, bool outcomeUnknown = false) : Exception(message)
+public sealed class YaxiException(string type, string message) : Exception(message)
 {
     public string ErrorType { get; } = type;
-    public bool PaymentOutcomeUnknown { get; } = outcomeUnknown;
 }
 
 // One instance per bank connection; all native calls for that connection are serialized.
@@ -95,7 +94,6 @@ public sealed record BankConnection(string Id, string ProviderId, string Name, s
 
 public sealed class TicketClient : IDisposable
 {
-    public TicketClient(YaxiSettings settings) { }
     public Task<string> IssueAsync(string service, JsonNode? data, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();

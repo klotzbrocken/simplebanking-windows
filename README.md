@@ -2,9 +2,11 @@
 
 Native Windows-Version von [simplebanking für macOS](https://github.com/klotzbrocken/simplebanking), von Maik Klotz. Kontostand im Systray-Flyout, Umsatzliste und Money Mood, Bankanbindung über YAXI.
 
-**Quellstand 0.24.0 Beta.** Diese Version übernimmt unter anderem den Lastschrift-Wächter, Änderungen an den Auswertungen und Verbesserungen bei TAN-Freigaben aus simplebanking 2.5.0.
+**Quellstand 0.24.3 Beta.** Diese Version übernimmt unter anderem den Lastschrift-Wächter, Änderungen an den Auswertungen und Verbesserungen bei TAN-Freigaben aus simplebanking 2.5.0.
 
-**[Windows 0.23.0 Beta 1: Setup.exe herunterladen](https://github.com/klotzbrocken/simplebanking-windows/releases/download/v0.23.0-beta.1/simplebanking-Beta-Setup.exe)**
+**[Windows 0.24.3 Beta 1: Setup.exe herunterladen](https://github.com/klotzbrocken/simplebanking-windows/releases/download/v0.24.3-beta.1/simplebanking-Beta-Setup.exe)**
+
+Jede veröffentlichte Windows-Version benötigt eine höhere dreiteilige Versionsnummer, auch bei einer neuen Beta. Die App vergleicht Updates anhand dieser Nummer.
 
 ## Installation
 
