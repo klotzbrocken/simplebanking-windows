@@ -193,13 +193,24 @@ public static class DemoData
         d.StandingOrders["demo-current"]=new(DateTimeOffset.Now,
             [new("Vermietung · Demo",850m,"EUR",rentDate.AddMonths(-12),null,null,1,[],rentDate.Day,
                 "Synthetischer Dauerauftrag","Following",demoRentIban)]);
+        var directDebitServices=new[]{
+            (Name:"Netflix", Amount:13.99m, Category:"Abos & Digital", Day:5, Creditor:"DE98ZZZ00000000001"),
+            (Name:"Spotify", Amount:10.99m, Category:"Abos & Digital", Day:8, Creditor:"DE98ZZZ00000000002"),
+            (Name:"Allianz", Amount:72.30m, Category:"Versicherungen", Day:12, Creditor:"DE98ZZZ00000000003"),
+            (Name:"Telekom", Amount:39.95m, Category:"Abos & Digital", Day:15, Creditor:"DE98ZZZ00000000004")
+        };
         for(int month=0;month<12;month++){
             var anchor=new DateOnly(today.Year,today.Month,1).AddMonths(-month);
-            foreach(var service in new[]{("Netflix",13.99m,"Abos & Digital",5),("Spotify",10.99m,"Abos & Digital",8),("Allianz",72.30m,"Versicherungen",12),("Telekom",39.95m,"Abos & Digital",15)}){
-                var date=anchor.AddDays(service.Item4-1);if(date>today)continue;
-                d.Entries.Add(new($"demo-sub-{month}-{service.Item1}","demo-current",date,-service.Item2,"EUR",service.Item1,"Monatliches Abonnement · synthetische Daten",service.Item3,AdditionalInformation:"SEPA LASTSCHRIFT"));
+            foreach(var service in directDebitServices)
+            {
+                var date=anchor.AddDays(service.Day-1);
+                if(date>today)continue;
+                d.Entries.Add(new($"demo-sub-{month}-{service.Name}","demo-current",date,-service.Amount,
+                    "EUR",service.Name,"Monatliches Abonnement · synthetische Daten",service.Category,
+                    AdditionalInformation:"SEPA LASTSCHRIFT",PurposeCode:"DBIT",
+                    MandateId:"DEMO-"+service.Name,CreditorId:service.Creditor));
             }
-            if(anchor.AddDays(1)<=today)d.Entries.Add(new($"demo-interest-{month}","demo-savings",anchor.AddDays(1),23.42m,"EUR","ING","Zinsgutschrift · synthetische Daten","Einkommen"));
+                        if(anchor.AddDays(1)<=today)d.Entries.Add(new($"demo-interest-{month}","demo-savings",anchor.AddDays(1),23.42m,"EUR","ING","Zinsgutschrift · synthetische Daten","Einkommen"));
         }
         d.Entries.Add(new("demo-pending","demo-current",today,-42.80m,"EUR","REWE","Vorgemerkter Einkauf · synthetische Daten","Essen & Alltag",Pending:true));
         d.Entries.Add(new("demo-reminder","demo-current",today.AddDays(-2),-89m,"EUR","Fahrradwerkstatt","Reparatur · synthetische Daten","Mobilität",Note:"Beleg für die Garantie prüfen",ReminderAt:DateTime.Today.AddHours(9)));

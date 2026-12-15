@@ -11,8 +11,10 @@ internal static class SimpleSendLicense
         key=key.Trim();
         if(key.Length==0)throw new InvalidOperationException("Bitte simplesend unter Einstellungen → Extras aktivieren.");
         if(key.Length<20)throw new InvalidOperationException("Der Lizenzschlüssel ist zu kurz. Kopiere den vollständigen Schlüssel aus der Kaufbestätigung.");
-        using var client=new HttpClient{Timeout=TimeSpan.FromSeconds(15)};client.DefaultRequestHeaders.Add("Polar-Version","2026-04");
+        using var client=new HttpClient{Timeout=TimeSpan.FromSeconds(15)};client.DefaultRequestHeaders.Add("Polar-Version","2026-10");
         using var response=await client.PostAsJsonAsync("https://api.polar.sh/v1/customer-portal/license-keys/validate",new{key,organization_id="2f70b809-473d-4d9b-9be6-8209fcd45973"},cancellation);
+        if(response.StatusCode==System.Net.HttpStatusCode.NotFound)
+            throw new InvalidOperationException("Die Lizenz konnte nicht gefunden oder der Lizenzdienst nicht erreicht werden. Ein gespeicherter Schlüssel bleibt erhalten.");
         if(!response.IsSuccessStatusCode)throw new InvalidOperationException("Lizenz konnte nicht bestätigt werden (HTTP "+(int)response.StatusCode+").");
         var body=await response.Content.ReadFromJsonAsync<JsonObject>(cancellation);if(body?["status"]?.GetValue<string>()!="granted")throw new InvalidOperationException("Die Lizenz ist nicht freigeschaltet.");
         if(body["expires_at"] is {} expiry&&DateTimeOffset.Parse(expiry.GetValue<string>(),CultureInfo.InvariantCulture)<DateTimeOffset.UtcNow)throw new InvalidOperationException("Die Lizenz ist abgelaufen.");

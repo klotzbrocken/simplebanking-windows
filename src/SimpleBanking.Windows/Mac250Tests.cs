@@ -28,6 +28,19 @@ internal static class Mac250Tests
             Check(vigilant.Alerts.Count == 1 && !vigilant.Alerts.Single().NewCreditor);
         });
 
+        test("Demo subscriptions expose stable creditor and mandate identifiers", () =>
+        {
+            var demo=DemoData.Create();
+            var debits=demo.Entries.Where(DirectDebitWatch.IsDebit).ToArray();
+            Check(demo.Accounts.All(account=>BankingRules.ValidIban(account.Iban)));
+            Check(demo.Entries.Where(entry=>entry.CounterpartyIban.Length>0)
+                .All(entry=>BankingRules.ValidIban(entry.CounterpartyIban)));
+            Check(debits.All(entry=>entry.CreditorId.StartsWith("DE")&&entry.MandateId.Length>0));
+            Check(debits.Select(entry=>entry.Merchant).Distinct().Count()==4);
+            Check(debits.GroupBy(entry=>entry.Merchant)
+                .All(group=>group.Select(DirectDebitWatch.Creditor).Distinct().Count()==1));
+        });
+
         test("Bank refresh drops outdated copies and preserves annotated and co-delivered copies", () =>
         {
             var day = new DateOnly(2026, 12, 1);
