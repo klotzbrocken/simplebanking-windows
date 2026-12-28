@@ -44,7 +44,7 @@ internal static class SelfTests
             catch (Exception e) { failed++; results.Add(new { name, passed = false, error = e.GetType().Name + ": " + e.Message }); }
         }
         static void Check(bool condition) { if (!condition) throw new Exception("Assertion failed"); }
-        NovemberRegressionTests.Register(Test);MacUpdateTests.Register(Test);Mac250Tests.Register(Test);PriorityOneTests.Register(Test);
+        NovemberRegressionTests.Register(Test);MacUpdateTests.Register(Test);Mac250Tests.Register(Test);Mac261Tests.Register(Test);PriorityOneTests.Register(Test);
         Test("Recurring series ignore one-off purchases and extend only a confirmed price change",()=>
         {
             Entry Row(int month,int day,decimal amount)=>new($"{month}/{day}/{amount}", "a",new(2026,month,day),-amount,"EUR","Anbieter","","");
@@ -141,7 +141,8 @@ internal static class SelfTests
             var summary=RecurringSummary.Calculate([booking],account,new(),today,standingOrders:cache);
             Check(summary.Outstanding==0&&summary.Payments.Single().EntryIds.SequenceEqual(["b"]));
             Check(Subscriptions.ForAccount([booking],account,summary).Single().Entries.Single()==booking);
-            Check(RecurringSummary.Calculate([],account,new(),today,standingOrders:cache).Outstanding==200);
+            Check(RecurringSummary.Calculate([],account,new(),today,standingOrders:cache).Outstanding==0);
+            Check(RecurringSummary.Calculate([],account,new(),today.AddDays(-7),standingOrders:cache).Outstanding==200);
         });
         Test("Bank source amounts preserve cents and merchants behind Stripe and branch IDs",()=>
         {
@@ -167,12 +168,6 @@ internal static class SelfTests
             Check(BookingCategories.Display(data,"custom/example")=="Unkategorisiert");
             data.ArchivedCategories.Remove("custom/example");
             Check(BookingCategories.Display(data,"custom/example")=="Eigene Kategorie");
-        });
-        if(StandingOrdersClient.Available)Test("Standing orders helper exchanges JSON with the Windows client",()=>{
-            using var client=new StandingOrdersClient(true);
-            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            var response=client.CallAsync(new JsonObject{["op"]="version"},timeout.Token).GetAwaiter().GetResult();
-            Check(response["service"]?.GetValue<string>()=="StandingOrders");
         });
         Test("Available balance uses only outgoing pending amounts for a booked account",()=>{
             var data=DemoData.Create();
@@ -359,10 +354,10 @@ internal static class SelfTests
             Check(MerchantResolver.Resolve(entry with{BankCounterpartyName="F01234",Purpose=""})=="Bargeldabhebung");
             Check(MerchantResolver.Clean("MUSTER GMBH")=="Muster GmbH");Check(MerchantResolver.StripBranch("12345 67890")=="12345 67890");
             var own=entry with{BankCounterpartyName="Kontoinhaber",CounterpartyIban=DemoData.Iban(1),Purpose="Zahlung an Kleiner Laden"};Check(MerchantResolver.Resolve(own,new("a","Giro",own.CounterpartyIban,"EUR",0))=="Kleiner Laden");
-            var rule=new MerchantUserRule("r",true,0,"Empfänger","Enthält","PayPal","Eigener Händler");var changed=UserMerchantRules.Apply(entry,[rule]);Check(changed.Merchant=="Eigener Händler"&&changed.OriginalMerchant=="PayPal Europe"&&changed.BankCounterpartyName==entry.BankCounterpartyName);
+            var rule=new MerchantUserRule("r",true,0,"Empfänger","Enthält","PayPal","Eigener Händler");var changed=UserMerchantRules.Apply(entry,[rule]);Check(changed.Merchant=="PayPal Europe"&&changed.OriginalMerchant=="PayPal Europe"&&changed.BankCounterpartyName==entry.BankCounterpartyName);
         });
         Test("Per-booking merchant override wins rules and survives reconciliation",()=>{
-            var entry=new Entry("x","a",new DateOnly(2026,9,1),-10,"EUR","PayPal","Order","",MerchantOverride:"Mein Laden");var rule=new MerchantUserRule("r",true,0,"Empfänger","Enthält","paypal","Regelname");var changed=UserMerchantRules.Apply(entry,[rule]);Check(changed.Merchant=="Mein Laden"&&changed.OriginalMerchant=="PayPal");Check(UserMerchantRules.Apply(changed with{MerchantOverride=null},[rule]).Merchant=="Regelname");
+            var entry=new Entry("x","a",new DateOnly(2026,9,1),-10,"EUR","Musterladen","Order","",MerchantOverride:"Mein Laden");var rule=new MerchantUserRule("r",true,0,"Empfänger","Enthält","musterladen","Regelname");var changed=UserMerchantRules.Apply(entry,[rule]);Check(changed.Merchant=="Mein Laden"&&changed.OriginalMerchant=="Musterladen");Check(UserMerchantRules.Apply(changed with{MerchantOverride=null},[rule]).Merchant=="Regelname");
             var reconciled=BookingEnrichment.Reconcile([changed],[entry with{MerchantOverride=null}]).Single();Check(reconciled.MerchantOverride=="Mein Laden");Check(JsonSerializer.Deserialize<Entry>(JsonSerializer.Serialize(reconciled))!.MerchantOverride=="Mein Laden");
         });
         Test("Theme imports validate colors and roundtrip without replacing built-ins",()=>{
@@ -405,7 +400,7 @@ internal static class SelfTests
         });
         Test("AI providers follow source contracts without network; context excludes banking secrets",()=>{
             foreach(string provider in new[]{"Anthropic","Mistral","OpenAI"}){using var handler=new AiFixtureHandler(provider);var config=new AiConfiguration{Provider=provider,Keys=new(){[provider]="synthetic-key"}};Check(AiAssistant.Complete(config,"system","user",CancellationToken.None,handler).GetAwaiter().GetResult()=="Fixture answer");}
-            var row=DemoData.Create().Entries[0] with{Purpose="IBAN: " + DemoData.GroupedIban(1) + "",Note="private-note",CounterpartyIban=DemoData.Iban(1)};string context=AiAssistant.Context([row]);Check(!context.Contains("DE89")&&!context.Contains("private-note")&&!context.Contains("CounterpartyIban"));
+            var row=DemoData.Create().Entries[0] with{Purpose="IBAN: " + DemoData.GroupedIban(1),Note="private-note",CounterpartyIban=DemoData.Iban(1)};string context=AiAssistant.Context([row]);Check(!context.Contains(row.CounterpartyIban)&&!context.Contains("private-note")&&!context.Contains("CounterpartyIban"));
             Check(AiAssistant.ParseCategories("[{\"id\":\"0\",\"category\":\"transport\"}]",1)[0]=="Mobilität");try{AiAssistant.ParseCategories("[{\"id\":\"1\",\"category\":\"transport\"}]",1);throw new Exception("AI assigned outside submitted batch");}catch(InvalidDataException){}
         });
         Test("Roundups use booked expenses and exclude reserved days and savings transfers",()=>{
@@ -454,7 +449,7 @@ internal static class SelfTests
             var account=new Account("a","Girokonto","","EUR",0,LogoId:"provider-unknown",BankName:"Deutsche Bank");
             Check(BankArtwork.Resolve(account)=="deutsche");
             Check(BankArtwork.Resolve(account with {BankName="Volksbank"})=="volk");
-            Check(BankArtwork.Resolve(account with {BankName=null,Iban=("DE00"+"50010517")})=="ing");
+            Check(BankArtwork.Resolve(account with {BankName=null,Iban="DE00"+"50010517"})=="ing");
             Check(BankArtwork.Resolve(account with {BankName=null,LogoId="bunq"})=="bunq");
             using var logo=BankArtwork.LoadLogo(account,20);Check(logo!=null);
             Check(BankArtwork.Resolve(account with {BankName=null,LogoId="../missing"})==null);
@@ -477,7 +472,7 @@ internal static class SelfTests
             Check(new Mmi(0,0,0,0,1).Score==0 && new Mmi(0,0,0,1,1).Score==1);
             var e=new Entry("e","a",new(2026,9,1),-20,"EUR","Depot","ETF Sparplan","");Check(Mmi.Kind(e)=="savings");
             Check(Mmi.Kind(e with {Amount=100,Purpose="Umbuchung"})=="transfer");
-            Check(Mmi.Kind(e with {Amount=4,Purpose=""})=="refund");
+            Check(Mmi.Kind(e with {Amount=4,Purpose=""})=="income");
         });
         Test("Money age FIFO weights partial inflows and reports uncovered expenses",()=>{
             Entry E(int day,decimal amount)=>new(day.ToString(),"a",new(2026,9,day),amount,"EUR","","","");
@@ -547,7 +542,7 @@ internal static class SelfTests
             Check(RecurringCosts.LeftToPay([old,paid],new(2026,8,1),new(2026,9,1))==850);
             Check(RecurringSummary.Unknown.Subtitle(2,1000,"EUR",new(2026,8,1))=="");
             var summary=new RecurringSummary(100,null,new(2026,8,11),[]);
-            Check(summary.Subtitle(2,1100,"EUR",new(2026,8,1))=="100 €/Tag verfügbar");
+            Check(summary.Subtitle(2,1100,"EUR",new(2026,8,1))=="100 €/Tag frei");
             Check(summary.Subtitle(1,50,"EUR",new(2026,8,1))=="50 € überzogen bis 11.08.");
         });
         Test("Fixed-cost filter uses account-specific detected merchants",()=>{
@@ -658,7 +653,7 @@ internal static class SelfTests
             Check(System.Text.Json.Nodes.JsonNode.DeepEquals(data, actual["data"]!["data"]));
         });
         Test("Native Yaxi ABI and repeated handle lifetime", () => {
-            for (int i = 0; i < 10; i++) { using var client = new YaxiClient(); var r = client.Invoke(new System.Text.Json.Nodes.JsonObject { ["op"] = "version" }); Check(r["sdk"]?.GetValue<string>() == "0.2.0"); }
+            for (int i = 0; i < 10; i++) { using var client = new YaxiClient(); var r = client.Invoke(new System.Text.Json.Nodes.JsonObject { ["op"] = "version" }); Check(r["sdk"]?.GetValue<string>() == "0.4.2"); }
         });
         Test("Native errors do not cross ABI as exceptions", () => { using var client = new YaxiClient(); var r = client.Invoke(new System.Text.Json.Nodes.JsonObject { ["op"] = "not-an-operation" }); Check(r["type"]?.GetValue<string>() == "BridgeError"); });
         Test("Balance cannot fall back to a different account", () => {

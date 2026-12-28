@@ -17,7 +17,7 @@ internal static class BookingFilters
         query = query.Trim();
         return entries.Where(e => (unified || e.AccountId == accountId) && selected.All(filter=>filter==BookingFilter.FixedCosts ? fixedMerchants?.Contains((e.AccountId,RecurringCosts.Merchant(e)))==true : Matches(e,filter)||
             (filter==BookingFilter.Uncategorized&&categoryLabel?.Invoke(e.Category)=="Unkategorisiert")) &&
-            (query.Length == 0 || (e.Merchant + " " + e.Purpose + " " + (categoryLabel?.Invoke(e.Category)??e.Category) + " " + e.Note + " " + e.Amount.ToString("N2") + " " + e.Date.ToString("MMMM yyyy")).Contains(query,StringComparison.CurrentCultureIgnoreCase)))
+            (query.Length == 0 || (e.Merchant + " " + e.OriginalMerchant+" "+e.MerchantIdentity+" "+e.Purpose + " " + (categoryLabel?.Invoke(e.Category)??e.Category) + " " + e.Note + " " + e.Amount.ToString("N2") + " " + e.Date.ToString("MMMM yyyy")).Contains(query,StringComparison.CurrentCultureIgnoreCase)))
             .OrderByDescending(e => e.Date).ToList();
     }
     internal static bool Matches(Entry entry, BookingFilter filter) => filter switch {

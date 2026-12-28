@@ -35,6 +35,12 @@ internal static class MerchantResolver
         if(OwnPartyRegistry.MatchOtherAccount(entry,knownAccounts,party) is {} ownAccount)
             return new(ownAccount.Name,"own_account",1);
         if(OwnPartyRegistry.ExternalTransfer(entry,knownAccounts,party) is {} external)return external;
+        string cardText=string.Join(" ",party,entry.Purpose,entry.AdditionalInformation);
+        if(lower.Contains("vodafone")&&lower.Contains("otelo"))return new("Otelo","brand",1);
+        if(Capture(party,@"^(.+?)\s+via\s+unzer\b") is {} unzer)return new(Canonical(unzer),"unzer",.96);
+        if(Capture(cardText,@"\bsumup\s*\*\s*([^/\r\n*]+)") is {} shop)return new(Canonical(shop),"sumup",.96);
+        if(Capture(cardText,@"\bVISA\b.*?\b(IKEA|REWE|ALDI|LIDL|NETFLIX|SPOTIFY|EDEKA|AMAZON|ROSSMANN|DM)\b") is {} brand)return new(Canonical(brand),"visa",.96);
+        if(Capture(party,@"^CRV[.*]\s*([^/]+)") is {} curve)return new(Canonical(curve),"curve",.96);
         if(lower.Trim()=="stripe")
         {
             if(Clean(entry.UltimateCounterparty?.Split('/')[0]) is {} ultimate)return new(Canonical(ultimate),"stripe_ultimate",.96);

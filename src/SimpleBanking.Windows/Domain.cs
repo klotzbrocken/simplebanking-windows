@@ -6,18 +6,19 @@ using System.Text.RegularExpressions;
 
 namespace SimpleBanking;
 
-public sealed record Account(string Id, string Name, string Iban, string Currency, decimal Balance, string? ConnectionId = null, bool BalanceKnown = true, string? LogoId = null, DateTimeOffset? BalanceFetchedAt = null, string? BankName = null,string? OwnerName=null,bool BalanceIsBooked=false,string? GroupId=null,string[]? InstitutionBics=null);
+public sealed record Account(string Id, string Name, string Iban, string Currency, decimal Balance, string? ConnectionId = null, bool BalanceKnown = true, string? LogoId = null, DateTimeOffset? BalanceFetchedAt = null, string? BankName = null,string? OwnerName=null,bool BalanceIsBooked=false,string? GroupId=null,string[]? InstitutionBics=null, DateOnly? HistoryFrom=null, bool CreditIncluded=false);
 public sealed record AccountGroup(string Id,string Name,bool Collapsed=false);
 public sealed record Entry(string Id, string AccountId, DateOnly Date, decimal Amount, string Currency,
     string Merchant, string Purpose, string Category, bool Pending = false, bool Read = false, bool Flagged = false, string Note = "",
     DateOnly? ValueDate = null, string CounterpartyIban = "", string CounterpartyBic = "", string AdditionalInformation = "", string PurposeCode = "", string? BankCounterpartyName = null, string EndToEndId = "", bool CategoryManual = false,
     List<BookingAttachment>? Attachments = null, DateTime? ReminderAt = null, bool ReminderDone = false, string? OriginalMerchant = null, byte[]? CustomLogo = null, string? MerchantOverride = null, [property: System.Text.Json.Serialization.JsonIgnore] byte[]? MerchantLogo = null,
     string BankTransactionCode = "", string? MerchantSource = null, double? MerchantConfidence = null, TodoLink? ToDo = null,string DateSource="bookingDate",string? BankRecord=null,
-    string MandateId="",string CreditorId="",string? UltimateCounterparty=null);
+    string MandateId="",string CreditorId="",string? UltimateCounterparty=null,DateOnly? RefundExpected=null,bool Suggested=false,[property:System.Text.Json.Serialization.JsonIgnore] bool RoundedDisplay=false,[property:System.Text.Json.Serialization.JsonIgnore] bool FixedDisplay=false,[property:System.Text.Json.Serialization.JsonIgnore] bool SavingsDisplay=false,string? AppliedRule=null,string? MerchantIdentity=null);
 public sealed record BookingAttachment(string Id,string Name,byte[] Content);
-public sealed record TransferDraft(string AccountId, string Name, string Iban, decimal Amount, string Purpose, DateOnly? Date = null, string? RoundupId = null,bool InstantOnly=false);
+public sealed record TransferDraft(string AccountId, string Name, string Iban, decimal Amount, string Purpose, DateOnly? Date = null, string? RoundupId = null,bool InstantOnly=false,bool StandardOnly=false);
 public sealed class BankData
 {
+    internal BankData CopyForRemoval()=>(BankData)MemberwiseClone();
     public Dictionary<string,DirectDebitState> DirectDebitStates { get; set; } = new();
     public bool DirectDebitWatchEnabled { get; set; } = true;
     public DateTimeOffset? DirectDebitVigilantUntil { get; set; }
@@ -41,11 +42,46 @@ public sealed class BankData
     public List<PaymentTemplate> PaymentTemplates {get;set;} = [];
     public List<Entry> UnmatchedEnrichments {get;set;} = [];
     public List<RoundupResolution> Roundups {get;set;} = [];
+    [System.Text.Json.Serialization.JsonIgnore]
     public List<AssignmentRule> Rules { get; set; } = [];
+    readonly List<JsonElement> unreadableRules=[];
+    [System.Text.Json.Serialization.JsonPropertyName("Rules")]
+    public JsonElement[] StoredRules
+    {
+        get=>Rules.Select(rule=>JsonSerializer.SerializeToElement(rule)).Concat(unreadableRules).ToArray();
+        set
+        {
+            Rules.Clear();
+            unreadableRules.Clear();
+            foreach(var raw in value??[])
+            {
+                try
+                {
+                    if(raw.Deserialize<AssignmentRule>() is {Id.Length:>0,Conditions:not null} rule &&
+                       rule.Conditions.All(c=>c?.Operator!=null&&c.Value!=null&&
+                           c.Field is "Händler" or "Empfänger" or "Absender" or "Zweck" or "Volltext" or "E2E-ID" or "Betrag" or "Buchungsart" or "Intervall"))
+                    {
+                        Rules.Add(rule);
+                        continue;
+                    }
+                }
+                catch(JsonException) { }
+                // Preserve newer formats verbatim without executing a partial condition.
+                unreadableRules.Add(raw.Clone());
+            }
+        }
+    }
     public Dictionary<string,string> RecurringAssignments { get; set; } = new();
     public int Version { get; set; } = 1;
     public List<Account> Accounts { get; set; } = [];
     public List<AccountGroup> AccountGroups { get; set; } = [];
+    public Dictionary<string,DateTimeOffset> StandingOrderAttempts {get;set;}=[];
+    public Dictionary<string,string> LearnedNames {get;set;}=[];
+    public DateOnly? LastImportantNotice {get;set;}
+    public HashSet<string> NotifiedKeys {get;set;}=[];
+    public Dictionary<string,string> LearnedCategories {get;set;}=[];
+    public Dictionary<string,string> SuggestedCategories {get;set;}=[];
+    public HashSet<string> SkippedMerchants {get;set;}=[];
     public List<Entry> Entries { get; set; } = [];
     public List<TransferDraft> Drafts { get; set; } = [];
     public YaxiSettings? Yaxi { get; set; }
@@ -81,6 +117,7 @@ public static class BankingRules
         if(t.Amount>100000)return "Betrag zu hoch (max. 100.000 €).";
         if (t.Purpose.Length > 140) return "Verwendungszweck darf höchstens 140 Zeichen enthalten.";
         if (t.Date < DateOnly.FromDateTime(DateTime.Today)) return "Ausführungstag liegt in der Vergangenheit.";
+        if(t.StandardOnly&&t.InstantOnly)return "Widersprüchliche Ausführungsart.";
         if(t.Date!=null&&t.InstantOnly)return "Echtzeit kann nicht mit einem Ausführungstermin kombiniert werden.";
         return null;
     }
@@ -115,6 +152,22 @@ public sealed class EncryptedStore(string root)
     public string Root { get; } = Path.GetFullPath(root);
     public string FilePath => Path.Combine(Root, "vault.sbw");
     public bool Exists => File.Exists(FilePath);
+    internal void ClearInternalCopies()
+    {
+        if(!Directory.Exists(Root))return;
+        foreach(var path in Directory.EnumerateFiles(Root,"vault.sbw.*",SearchOption.TopDirectoryOnly))
+        {
+            // Only names generated by this store. User-selected exports stay untouched.
+            if(Regex.IsMatch(Path.GetFileName(path),@"^vault\.sbw\.(previous|tmp|[a-f0-9]{32}\.tmp|reset-\d{8}-\d{6}-[a-f0-9]{32})$"))
+                File.Delete(path);
+        }
+    }
+
+    internal void Reset()
+    {
+        ClearInternalCopies();
+        File.Delete(FilePath);
+    }
     private sealed record Envelope(int Version, int Iterations, byte[] Salt, byte[] Nonce, byte[] Tag, byte[] Ciphertext);
     public static byte[] Encrypt(BankData data, string password)
     {
@@ -142,7 +195,7 @@ public sealed class EncryptedStore(string root)
             using var aes = new AesGcm(key, 16); aes.Decrypt(e.Nonce, e.Ciphertext, e.Tag, plain, Aad);
             var data = JsonSerializer.Deserialize<BankData>(plain) ?? throw new InvalidDataException("Leere Daten.");
             if (data.Version != 1 || data.Accounts.Select(a => a.Id).Distinct().Count() != data.Accounts.Count
-                || data.Entries.Any(t => !data.Accounts.Any(a => a.Id == t.AccountId && a.Currency == t.Currency)))
+                || !data.Entries.Select(t=>(t.AccountId,t.Currency)).ToHashSet().IsSubsetOf(data.Accounts.Select(a=>(a.Id,a.Currency))))
                 throw new InvalidDataException("Inkonsistente Kontodaten.");
             return data;
         }
@@ -162,11 +215,15 @@ public sealed class EncryptedStore(string root)
         Directory.CreateDirectory(Root);
         var bytes = Encrypt(data, password);
         if(bytes.Length>64*1024*1024)throw new InvalidDataException("Der Tresor überschreitet 64 MB. Bitte Anhänge exportieren und entfernen.");
-        var temporary = FilePath + ".tmp";
-        using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-        { stream.Write(bytes); stream.Flush(true); }
-        if (File.Exists(FilePath)) File.Replace(temporary, FilePath, FilePath + ".previous");
-        else File.Move(temporary, FilePath);
+        var temporary = FilePath+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            { stream.Write(bytes); stream.Flush(true); }
+            if (File.Exists(FilePath)) File.Replace(temporary, FilePath, FilePath + ".previous");
+            else File.Move(temporary, FilePath);
+        }
+        finally { File.Delete(temporary); }
     }
 }
 
@@ -193,11 +250,13 @@ public static class DemoData
         var rentDate=new DateOnly(today.Year,today.Month,5);
         if(rentDate>today)rentDate=rentDate.AddMonths(-1);
         string demoRentIban=DemoData.Iban(3);
+        var salaryMonth=new DateOnly(today.Year,today.Month,1);
+        if(BankCalendar.OpenDay(salaryMonth.AddDays(24),-1)>today)salaryMonth=salaryMonth.AddMonths(-1);
         for (int month = 0; month < 12; month++)
             for (int i = 0; i < merchants.Length; i++)
             {
                 var m = merchants[i]; bool rent=m.Item1=="Vermietung";
-                var date=rent?rentDate.AddMonths(-month):today.AddMonths(-month).AddDays(-i);
+                var date=rent?rentDate.AddMonths(-month):m.Item2=="Gehalt"?BankCalendar.OpenDay(salaryMonth.AddMonths(-month).AddDays(24),-1):today.AddMonths(-month).AddDays(-i);
                 d.Entries.Add(new($"demo-{month}-{i}", "demo-current", date, m.Item3, "EUR", m.Item1, m.Item2=="Gehalt"?"Gehalt · synthetische Beispielbuchung":"Synthetische Beispielbuchung", m.Item2,
                     CounterpartyIban:rent?demoRentIban:""));
             }
@@ -221,7 +280,24 @@ public static class DemoData
                     AdditionalInformation:"SEPA LASTSCHRIFT",PurposeCode:"DBIT",
                     MandateId:"DEMO-"+service.Name,CreditorId:service.Creditor));
             }
-                        if(anchor.AddDays(1)<=today)d.Entries.Add(new($"demo-interest-{month}","demo-savings",anchor.AddDays(1),23.42m,"EUR","ING","Zinsgutschrift · synthetische Daten","Einkommen"));
+            if(anchor.AddDays(1)<=today)d.Entries.Add(new($"demo-interest-{month}","demo-savings",anchor.AddDays(1),23.42m,"EUR","ING","Zinsgutschrift · synthetische Daten","Einkommen"));
+        }
+        for(int day=1;day<=180;day+=3)
+        {
+            var amount=-(7.25m+day*13%35);
+            d.Entries.Add(new("demo-shopping-"+day,"demo-current",today.AddDays(-day),amount,"EUR",day%2==0?"Wochenmarkt":"Bäckerei","Synthetischer Einkauf","Essen & Alltag"));
+        }
+        // Model paired transfers to the demo savings account. Both legs are
+        // visible individually and net to zero when all accounts are selected.
+        for(int month=0;month<12;month++)
+        {
+            var payday=BankCalendar.OpenDay(salaryMonth.AddMonths(-month).AddDays(24),-1);
+            decimal transfer=1000m;
+            d.Entries.Add(new("demo-household-"+month,"demo-current",payday,-400m,"EUR","Haushaltskasse · Demo","Haushalt · synthetische Beispielbuchung","Essen & Alltag"));
+            d.Entries.Add(new("demo-save-out-"+month,"demo-current",payday,-transfer,"EUR","Tagesgeld · Demo","Übertrag auf eigenes Konto","Sparen",
+                CounterpartyIban:d.Accounts[1].Iban,MerchantSource:"own_account"));
+            d.Entries.Add(new("demo-save-in-"+month,"demo-savings",payday,transfer,"EUR","Girokonto · Demo","Übertrag vom eigenen Konto","Umbuchung",
+                CounterpartyIban:d.Accounts[0].Iban,MerchantSource:"own_account"));
         }
         d.Entries.Add(new("demo-pending","demo-current",today,-42.80m,"EUR","REWE","Vorgemerkter Einkauf · synthetische Daten","Essen & Alltag",Pending:true));
         d.Entries.Add(new("demo-reminder","demo-current",today.AddDays(-2),-89m,"EUR","Fahrradwerkstatt","Reparatur · synthetische Daten","Mobilität",Note:"Beleg für die Garantie prüfen",ReminderAt:DateTime.Today.AddHours(9)));

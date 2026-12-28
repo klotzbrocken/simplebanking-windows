@@ -15,14 +15,15 @@ internal static class MonthlyReport
         public byte[] GetFont(string faceName){var assembly=typeof(MonthlyReport).Assembly;using var stream=assembly.GetManifestResourceStream(assembly.GetManifestResourceNames().Single(n=>n.EndsWith(faceName+".ttf")))!;using var memory=new MemoryStream();stream.CopyTo(memory);return memory.ToArray();}
     }
     internal static Entry[] Rows(IEnumerable<Entry> all,DateOnly month)=>all.Where(e=>!e.Pending&&e.Date<=DateOnly.FromDateTime(DateTime.Today)&&e.Date.Year==month.Year&&e.Date.Month==month.Month).OrderBy(e=>e.Date).ThenBy(e=>e.Id,StringComparer.Ordinal).ToArray();
-    internal static void Write(string path,Account account,IEnumerable<Entry> history,DateOnly month){
+    internal static void Write(string path,Account account,IEnumerable<Entry> history,DateOnly month,IEnumerable<RecurringPayment>? commitments=null){
         if(GlobalFontSettings.FontResolver==null)GlobalFontSettings.FontResolver=new Fonts();
         var all=history.Where(e=>e.AccountId==account.Id&&e.Currency==account.Currency).ToArray();var rows=Rows(all,month);
-        var previous=Rows(all,month.AddMonths(-1)).Where(p=>!(p.Date.Day>=25&&rows.Any(c=>c.Date.Day<=5&&c.Merchant.Trim().ToLowerInvariant()==p.Merchant.Trim().ToLowerInvariant()&&Math.Abs(Math.Abs(c.Amount)-Math.Abs(p.Amount))<=.01m))).ToArray();
+        var today=DateOnly.FromDateTime(DateTime.Today);
+        var previous=Rows(all,month.AddMonths(-1)).Where(e=>month.Year!=today.Year||month.Month!=today.Month||e.Date.Day<=today.Day).ToArray();
         decimal income=rows.Where(e=>e.Amount>0).Sum(e=>e.Amount),expense=-rows.Where(e=>e.Amount<0).Sum(e=>e.Amount),net=income-expense;
         string Money(decimal n)=>UiFormat.Money(n,account.Currency);
         var categories=rows.Where(e=>e.Amount<0).GroupBy(e=>string.IsNullOrWhiteSpace(e.Category)?"Sonstiges":e.Category).Select(g=>(Name:g.Key,Amount:-g.Sum(e=>e.Amount))).OrderByDescending(c=>c.Amount).Take(8).ToArray();
-        var recurring=RecurringCosts.Analyze(all).Where(p=>p.EntryIds.Any(id=>rows.Any(e=>e.Id==id))).OrderByDescending(p=>p.AverageAmount).Take(10).ToArray();
+        var recurring=(commitments??RecurringCosts.Analyze(all)).Where(p=>p.EntryIds.Any(id=>rows.Any(e=>e.Id==id))).OrderByDescending(p=>p.AverageAmount).Take(10).ToArray();
         var chunks=rows.Chunk(55).ToArray();int total=2+chunks.Length;
         using var document=new PdfDocument();document.Info.Title="simple.report · "+month.ToString("MMMM yyyy",De);document.Info.Author="simplebanking";
         XGraphics graphics=null!;
@@ -43,6 +44,7 @@ internal static class MonthlyReport
         for(int i=0;i<4;i++){double x=56+i*120.75;Rect(x,690,119.75,52,XColor.FromArgb(220,215,202));graphics.DrawRectangle(new XPen(Rule,.4),x,100,119.75,52);Text(labels[i],x+8,726,7.5,Gray);Text(values[i],x+8,702,i==3?18:13,colors[i],true,104);}
         Section("Zusammenfassung",674);double y=654;
         var narrative=new List<string>{"Du hast "+Money(income)+" eingenommen und "+Money(expense)+" ausgegeben.",net>=0?"Damit bleibt ein Plus von "+Money(net)+".":"Damit ergibt sich ein Minus von "+Money(-net)+"."};
+        narrative.Add(account.Iban.Length==0?"Ohne Vormerkungen, Sparraten und Überträge zwischen eigenen Konten.":"Ohne Vormerkungen und Sparraten.");
         decimal prev=-previous.Where(e=>e.Amount<0).Sum(e=>e.Amount);if(prev>0&&Math.Abs(expense-prev)/prev>=.05m)narrative.Add($"Deine Ausgaben sind zum Vormonat um {Math.Abs((expense-prev)/prev):P0} "+(expense>prev?"gestiegen.":"gesunken."));
         Rect(57,y-narrative.Count*14-4,1.5,narrative.Count*14+4,Rule);foreach(string line in narrative){Text(line,68,y,width:469);y-=14;}
         y-=18;Section("Cashflow",y);y-=20;decimal maximum=Math.Max(income,expense);
@@ -55,7 +57,7 @@ internal static class MonthlyReport
         if(recurring.Length>0&&expense>0)insights.Add(($"Fixkosten: {Money(recurring.Sum(p=>p.AverageAmount))} – {(int)(recurring.Sum(p=>p.AverageAmount)/expense*100)}% deiner Ausgaben.",Gray));
         foreach(var item in insights){graphics.DrawEllipse(new XSolidBrush(item.Item2),57,842-y-3,5,5);Text(item.Item1,69,y,width:470);y-=16;}graphics.Dispose();
         Page(2,"DETAILS");y=782;Section("Ausgabenübersicht",y);y-=18;
-        foreach(var c in categories){Text(c.Name.ToUpperInvariant(),56,y,7.5,Gray,width:105);Rect(164,y-2,(double)(c.Amount/categories[0].Amount)*183.54,9,Bar);Text(Money(c.Amount),415.5,y,8,right:true);Text($"{(int)(c.Amount/expense*100)}%",467.5,y,8,Gray,right:true);decimal old=-previous.Where(e=>e.Category==c.Name&&e.Amount<0).Sum(e=>e.Amount);if(old>0)Text((c.Amount>=old?"↑":"↓")+(int)(Math.Abs(c.Amount-old)/c.Amount*100)+"%",539,y,8,c.Amount>=old?Red:Green,right:true);y-=15;}
+        foreach(var c in categories){Text(c.Name.ToUpperInvariant(),56,y,7.5,Gray,width:105);Rect(164,y-2,(double)(c.Amount/categories[0].Amount)*183.54,9,Bar);Text(Money(c.Amount),415.5,y,8,right:true);Text($"{(int)(c.Amount/expense*100)}%",467.5,y,8,Gray,right:true);decimal old=-previous.Where(e=>e.Category==c.Name&&e.Amount<0).Sum(e=>e.Amount);if(old>0)Text((c.Amount>=old?"↑":"↓")+(int)(Math.Abs(c.Amount-old)/old*100)+"%",539,y,8,c.Amount>=old?Red:Green,right:true);y-=15;}
         y-=14;Section("Fixkosten",y);y-=18;int half=(recurring.Length+1)/2;for(int i=0;i<half;i++){for(int col=0;col<2;col++){int index=i+col*half;if(index>=recurring.Length)continue;double x=56+col*241.5;Text(recurring[index].Merchant.ToUpperInvariant(),x,y,7.5,Gray,width:173);Text(Money(recurring[index].AverageAmount),x+233.5,y,8,right:true);Line(y-9,x,x+231.5);}y-=16;}
         y-=14;Section("Wichtige Buchungen",y);y-=18;
         var highlights=rows.Where(e=>e.Amount<0).OrderBy(e=>e.Amount).Take(3).Concat(rows.Where(e=>e.Amount>0).OrderByDescending(e=>e.Amount).Take(2)).Concat(rows.Where(e=>e.Amount>0&&(e.Purpose+e.Merchant).Contains("Erstattung",StringComparison.OrdinalIgnoreCase)).Take(2)).Concat(rows.Where(e=>e.Amount<0).OrderBy(e=>e.Amount).Skip(3)).DistinctBy(e=>e.Id).Take(12).OrderBy(e=>e.Date);
@@ -68,10 +70,16 @@ internal static class MonthlyReport
 internal sealed partial class MainWindow
 {
     void ExportMonthlyReport(){
-        if(!RequireUnlocked())return;if(SelectedAccount is not {} account||unifiedAccounts){MessageBox.Show(this,"Bitte ein einzelnes Konto für simple.report auswählen.");return;}
+        if(!RequireUnlocked())return;if(SelectedAccount is not {} account||unifiedAccounts&&BalancePresentation.Aggregate(data.Accounts)==null){MessageBox.Show(this,"Bitte Konten in derselben Währung wählen.");return;}
         using var choose=new Form{Text="simple.report",ClientSize=new Size(360,150),StartPosition=FormStartPosition.CenterParent,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false};
         var date=new DateTimePicker{Format=DateTimePickerFormat.Custom,CustomFormat="MMMM yyyy",ShowUpDown=true,Location=new Point(24,47),Width=310};choose.Controls.Add(new Label{Text="Monatsübersicht als PDF exportieren",AutoSize=true,Location=new Point(24,20)});choose.Controls.Add(date);var accept=new Button{Text="PDF erstellen …",DialogResult=DialogResult.OK,Location=new Point(184,100),Width=150};choose.Controls.Add(accept);choose.AcceptButton=accept;if(choose.ShowDialog(this)!=DialogResult.OK)return;
         using var save=new SaveFileDialog{Filter="PDF|*.pdf",FileName="simple.report-"+date.Value.ToString("yyyy-MM")+".pdf"};if(save.ShowDialog(this)!=DialogResult.OK)return;
-        try{MonthlyReport.Write(save.FileName,account,data.Entries.Select(e=>e with {Category=CategoryLabel(e.Category)}),DateOnly.FromDateTime(date.Value));status.Text="simple.report exportiert";}catch(Exception e) when(e is IOException or UnauthorizedAccessException or InvalidOperationException){MessageBox.Show(this,e.Message,"PDF konnte nicht erstellt werden");}
+        try{
+            var snapshot=AnalysisSnapshot();
+            var commitments=snapshot.Accounts.SelectMany(a=>CalculateRecurring(snapshot.Entries,a,DateOnly.FromDateTime(DateTime.Today)).Payments).ToArray();
+            var flows=MonthClassification();
+            var target=unifiedAccounts?account with{Name="Alle Konten",Iban="",Balance=snapshot.Balance??0}:account;
+            var rows=snapshot.Entries.Where(flows.Includes);
+            MonthlyReport.Write(save.FileName,target,rows.Select(e=>e with {AccountId=target.Id,Category=CategoryLabel(e.Category)}),DateOnly.FromDateTime(date.Value),commitments);status.Text="simple.report exportiert";}catch(Exception e) when(e is IOException or UnauthorizedAccessException or InvalidOperationException){MessageBox.Show(this,e.Message,"PDF konnte nicht erstellt werden");}
     }
 }

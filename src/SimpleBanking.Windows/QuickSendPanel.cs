@@ -61,7 +61,7 @@ internal sealed class QuickSendPanel : TableLayoutPanel
 internal sealed partial class MainWindow
 {
     internal string? QuickSendAccountId=>!IsLocked&&!AllAccountsSelected&&SelectedAccount?.Currency=="EUR"?SelectedAccount.Id:null;
-    internal RecipientCandidate[] QuickSendRecipients=>QuickSendAccountId is {} id?RecipientHistory.Candidates(data.Entries,id):[];
+    internal RecipientCandidate[] QuickSendRecipients=>QuickSendAccountId is {} id?RecipientHistory.Candidates(data.Entries,id,SelectedAccount?.Iban):[];
     internal IEnumerable<PaymentTemplate> QuickSendFavorites=>data.PaymentTemplates.Where(p=>p.Favorite&&p.Draft.AccountId==QuickSendAccountId).Take(4);
     internal bool QuickSendDemo=>demo;
     internal string QuickSendSourceName=>SelectedAccount?.Name??"";

@@ -4,11 +4,12 @@ using System.Text.RegularExpressions;
 namespace SimpleBanking;
 
 public sealed record RuleCondition(string Field,string Operator,string Value,bool Or=false);
-public sealed record AssignmentRule(string Id,bool Enabled,int Priority,List<RuleCondition> Conditions,string? Category,string? Recurring=null);
+public sealed record AssignmentRule(string Id,bool Enabled,int Priority,List<RuleCondition> Conditions,string? Category,string? Recurring=null,HashSet<string>? Accounts=null);
 internal static class AssignmentRules
 {
     internal static string Normalize(string value)=>string.Concat(value.Normalize(NormalizationForm.FormD).Where(c=>CharUnicodeInfo.GetUnicodeCategory(c)!=UnicodeCategory.NonSpacingMark)).ToLowerInvariant().Trim();
     internal static bool Matches(AssignmentRule rule,Entry e,PaymentFrequency? cadence=null) {
+        if(rule.Accounts!=null&&!rule.Accounts.Contains(e.AccountId))return false;
         bool Test(RuleCondition c) {
             if(c.Field=="Betrag") {
                 if(!decimal.TryParse(c.Value.Replace(',','.'),NumberStyles.Number,CultureInfo.InvariantCulture,out var n))return false;
@@ -22,11 +23,11 @@ internal static class AssignmentRules
         if(rule.Conditions.Count==0)return false;bool result=Test(rule.Conditions[0]);
         foreach(var c in rule.Conditions.Skip(1))result=c.Or?result|Test(c):result&Test(c);return result;
     }
-    internal static IEnumerable<AssignmentRule> Sorted(IEnumerable<AssignmentRule> rules)=>rules.Where(r=>r.Enabled).OrderBy(r=>r.Priority);
+    internal static IEnumerable<AssignmentRule> Sorted(IEnumerable<AssignmentRule> rules)=>rules.Where(r=>r is {Enabled:true,Conditions.Count:>0}&&r.Conditions.All(c=>c?.Field!=null&&c.Operator!=null&&c.Value!=null)).OrderBy(r=>r.Priority);
     internal static string Summary(AssignmentRule rule)=>"Wenn "+string.Join(" ",rule.Conditions.Select((c,i)=>(i==0?"":c.Or?"ODER ":"UND ")+c.Field+" "+c.Operator+" „"+c.Value+"“"))+" → "+string.Join(" + ",new[]{rule.Category,rule.Recurring}.Where(s=>!string.IsNullOrEmpty(s)));
 }
 internal sealed record Subscription(string Id,string Name,decimal Average,decimal LastAmount,DateOnly LastDate,PaymentFrequency Cadence,int Confidence,string Category,string Tab,IReadOnlyList<Entry> Entries,string? CancellationUrl=null,string? SourceAccountId=null,RecurringPriceChange? PriceChange=null) {
-    internal decimal Monthly=>Cadence switch{PaymentFrequency.Monthly=>Average,PaymentFrequency.Quarterly=>Average/3,PaymentFrequency.Yearly=>Average/12,_=>0};
+    internal decimal Monthly=>BankCalendar.Monthly(Average,Cadence);
     internal string AccountId=>SourceAccountId??Entries[0].AccountId;
 }
 internal static class Subscriptions
@@ -34,7 +35,7 @@ internal static class Subscriptions
     internal sealed record Cancellation(string[] Keywords,string Name,string Url,string? Note);
     static readonly Cancellation[] cancellation=Load();
     static Cancellation[] Load(){using var stream=typeof(Subscriptions).Assembly.GetManifestResourceStream("SimpleBanking.Cancellation.json")!;return System.Text.Json.JsonSerializer.Deserialize<Cancellation[]>(stream)!;}
-    internal static string Frequency(PaymentFrequency frequency)=>frequency switch{PaymentFrequency.Monthly=>"Monatlich",PaymentFrequency.Quarterly=>"Vierteljährlich",PaymentFrequency.Yearly=>"Jährlich",_=>"Unregelmäßig"};
+    internal static string Frequency(PaymentFrequency frequency)=>frequency switch{PaymentFrequency.Weekly=>"Wöchentlich",PaymentFrequency.Fortnightly=>"Alle zwei Wochen",PaymentFrequency.Bimonthly=>"Zweimonatlich",PaymentFrequency.HalfYearly=>"Halbjährlich",PaymentFrequency.Monthly=>"Monatlich",PaymentFrequency.Quarterly=>"Vierteljährlich",PaymentFrequency.Yearly=>"Jährlich",_=>"Unregelmäßig"};
     internal static List<Subscription> ForAccount(IEnumerable<Entry> source,Account account,RecurringSummary summary,
         IReadOnlyList<AssignmentRule>? rules=null,IReadOnlyDictionary<string,string>? assignments=null)
     {
@@ -110,8 +111,8 @@ internal sealed record Mmi(decimal Income,decimal Expenses,decimal Savings,decim
         if(e.MerchantSource=="own_external")return "savings";
         if(e.MerchantSource=="own_external_expense")return "expense";
         if(!IsDirectDebit(e)&&(e.MerchantSource=="own_account"||e.PurposeCode=="XBND"||text.Contains("umbuchung")||text.Contains("übertrag")))return "transfer";
-        if(e.Amount>0)return e.Amount<5||new[]{"erstattung","rücküberweisung","rückbuchung","gutschrift","refund","storno","cashback","korrektur","retoure"}.Any(text.Contains)?"refund":"income";
-        return new[]{"sparplan","etf","depot","vorsorge","riester","rürup","fondssparplan","invest","tagesgeld","festgeld","wertpapier"}.Any(text.Contains)?"savings":"expense";
+        if(e.Amount>0)return new[]{"erstattung","rücküberweisung","rückbuchung","refund","storno","cashback","korrektur","retoure"}.Any(text.Contains)?"refund":"income";
+        return new[]{"sparplan","etf","wertpapierdepot","vorsorge","riester","rürup","fondssparplan","invest","tagesgeld","festgeld","wertpapier"}.Any(word=>BankingRules.WordMatch(text,word))?"savings":"expense";
     }
     internal static bool IsDirectDebit(Entry e)=>e.PurposeCode=="DBIT"||
         e.BankTransactionCode.Contains("/RDDT",StringComparison.Ordinal)||e.BankTransactionCode.Contains("/ESDD",StringComparison.Ordinal)||

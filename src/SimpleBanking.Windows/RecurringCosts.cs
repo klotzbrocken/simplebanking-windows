@@ -3,8 +3,8 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 namespace SimpleBanking;
 
-internal enum PaymentFrequency { Monthly, Quarterly, Yearly, Irregular }
-internal sealed record RecurringPayment(string Merchant,string GroupKey,decimal AverageAmount,int Occurrences,int Months,PaymentFrequency Frequency,DateOnly LastDate,string Category,double Confidence,IReadOnlyList<string> EntryIds,DateOnly? ContractDue=null);
+internal enum PaymentFrequency { Monthly, Quarterly, Yearly, Irregular, Weekly, Fortnightly, Bimonthly, HalfYearly }
+internal sealed record RecurringPayment(string Merchant,string GroupKey,decimal AverageAmount,int Occurrences,int Months,PaymentFrequency Frequency,DateOnly LastDate,string Category,double Confidence,IReadOnlyList<string> EntryIds,DateOnly? ContractDue=null,int? BillingDay=null,DateOnly? End=null);
 internal static class RecurringCosts
 {
     internal sealed record Rule(string Pattern,string Name,string Category="other");
@@ -16,7 +16,7 @@ internal static class RecurringCosts
     internal static bool StandingOrder(Entry entry)=>BankBookingCode.StandingOrder(entry.BankTransactionCode)||new[]{"DAUERAUFTR","STANDING ORDER","DAUERBUCHUNG"}.Any(m=>WordStart(entry.AdditionalInformation,m));
     internal static string CanonicalMerchant(string name)=>IsPaymentProcessor(name)?name:aliasMatchers.FirstOrDefault(a=>a.Match.IsMatch(name)).Rule?.Name??name;
     internal static string Merchant(Entry entry) {
-        string name=Regex.Replace(entry.Merchant,@"\s+"," ").Trim(' ','.',',',';','/','|');
+        string name=Regex.Replace(entry.MerchantIdentity??entry.Merchant,@"\s+"," ").Trim(' ','.',',',';','/','|');
         if(entry.MerchantSource is "own_account" or "own_external" or "own_external_expense")return name;
         bool intermediary=new[]{"paypal","klarna","stripe","mollie","adyen","payone","sumup"}.Any(p=>Word(name,p));
         if(intermediary) {
@@ -50,8 +50,8 @@ internal static class RecurringCosts
         static IEnumerable<string> Tokens(string t)=>Regex.Matches(t.ToLowerInvariant(),@"\p{L}+").Select(m=>m.Value).Where(t=>t.Length>=4 && t is not ("bank" or "gmbh" or "aktiengesellschaft"));
         return bankName!=null && Tokens(party).Intersect(Tokens(bankName)).Any();
     }
-    internal static List<RecurringPayment> Analyze(IEnumerable<Entry> entries,string? bankName=null,ISet<string>? excluded=null) {
-        var groups=RecurringEvidence.Series(entries.Where(e=>e.Amount<0&&!e.Pending&&e.Date<=DateOnly.FromDateTime(DateTime.Today)),e=>{
+    internal static List<RecurringPayment> Analyze(IEnumerable<Entry> entries,string? bankName=null,ISet<string>? excluded=null,DateOnly? asOf=null) {
+        var groups=RecurringEvidence.Series(entries.Where(e=>e.Amount<0&&!e.Pending&&e.Date<=(asOf??DateOnly.FromDateTime(DateTime.Today))),e=>{
             if(BankFee(e,bankName))return "Bankgebühren";
             return RecurringEvidence.Key(e,Merchant(e));
         });
@@ -79,11 +79,13 @@ internal static class RecurringCosts
             if(frequency==PaymentFrequency.Irregular&&explicitMonthly)frequency=PaymentFrequency.Monthly;
             double confidence=.5+Math.Min(.2,Math.Max(0,(list.Count-2)*.05))+Math.Min(.15,Math.Max(0,(months-2)*.05))+(1-variance)*.1+(frequency!=PaymentFrequency.Irregular ? .1 : 0)+(standing ? .2 : 0);
             confidence=Math.Clamp(confidence,0,1);
-            if(confidence>=.5)result.Add(new(merchant,group.Key,average,list.Count,months,frequency,list[^1].Date,Category(merchant),confidence,list.Select(e=>e.Id).ToArray()));
+            if(confidence>=.5)result.Add(new(merchant,group.Key,frequency==PaymentFrequency.Irregular?average:-list[^1].Amount,list.Count,months,frequency,list[^1].Date,Category(merchant),confidence,list.Select(e=>e.Id).ToArray(),BillingDay:BankCalendar.BillingDay(list.Select(e=>e.Date))));
         }
         return result.OrderByDescending(p=>p.AverageAmount).ToList();
     }
-    internal static DateOnly NextExpected(RecurringPayment payment)=>payment.ContractDue??payment.LastDate.AddMonths(payment.Frequency switch {PaymentFrequency.Monthly=>1,PaymentFrequency.Quarterly=>3,PaymentFrequency.Yearly=>12,_=>0});
+    internal static DateOnly NextExpected(RecurringPayment payment)=>payment.ContractDue??(payment.Frequency switch {
+        PaymentFrequency.Weekly=>payment.LastDate.AddDays(7),PaymentFrequency.Fortnightly=>payment.LastDate.AddDays(14),
+        _=>BankCalendar.InMonth(payment.LastDate.AddMonths(BankCalendar.Months(payment.Frequency)),payment.BillingDay??payment.LastDate.Day)});
     internal static (DateOnly Start,DateOnly End) Cycle(int salaryDay,DateOnly today,DateOnly? salaryArrival=null) {
         DateOnly InMonth(DateOnly month)=>new(month.Year,month.Month,Math.Clamp(salaryDay,1,DateTime.DaysInMonth(month.Year,month.Month)));
         var month=new DateOnly(today.Year,today.Month,1);var nominal=InMonth(month);

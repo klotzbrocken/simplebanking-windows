@@ -18,8 +18,8 @@ internal sealed class AccountStrip : FlowLayoutPanel
             tile.FlatAppearance.BorderSize = 0; tile.Click += (_, _) => AccountSelected?.Invoke(captured); hints.SetToolTip(tile, accounts[i].Name); Controls.Add(tile);
         }
         if (accounts.Count > 1) {
-            var all = new HeaderIcon("all", "Alle Konten", () => AllSelected?.Invoke(), () => unified) { Width = 26, Height = 26, FlatStyle = FlatStyle.Flat, Margin = Padding.Empty, ForeColor = unified ? presentation.Ink : presentation.Detail, BackColor = Color.Transparent, AccessibleName = "Alle Konten" };
-            all.FlatAppearance.BorderSize = 0; hints.SetToolTip(all, "Alle Konten"); Controls.Add(all);
+            var all = new HeaderIcon("all", "Alle Konten", () => AllSelected?.Invoke(), () => unified) { Width = unified?30:26, Height = unified?30:26, FlatStyle = FlatStyle.Flat, Margin = new Padding(0,0,10,0), ForeColor = unified ? presentation.Ink : presentation.Detail, BackColor = Color.Transparent, AccessibleName = "Alle Konten" };
+            all.FlatAppearance.BorderSize = 0; hints.SetToolTip(all, "Alle Konten"); Controls.Add(all);Controls.SetChildIndex(all,0);
         }
         ResumeLayout();
     }

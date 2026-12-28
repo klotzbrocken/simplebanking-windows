@@ -5,57 +5,6 @@ using System.Text.Json.Nodes;
 
 namespace SimpleBanking;
 
-internal sealed class StandingOrdersClient : IDisposable
-{
-    readonly Process process;
-    internal static bool Available => File.Exists(Path.Combine(AppContext.BaseDirectory,"sb_standing_orders.exe"));
-
-    internal StandingOrdersClient(bool integration)
-    {
-        var executable=Path.Combine(AppContext.BaseDirectory,"sb_standing_orders.exe");
-        if(!Available)throw new InvalidOperationException("Dieser Build enthält den YAXI-Dauerauftragsdienst nicht.");
-        var start=new ProcessStartInfo(executable)
-        {
-            UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,
-            StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8
-        };
-        if(integration)start.ArgumentList.Add("--integration");
-        process=Process.Start(start)??throw new InvalidOperationException("Der YAXI-Dauerauftragsdienst konnte nicht gestartet werden.");
-    }
-
-    internal async Task<JsonObject> CallAsync(JsonObject request,CancellationToken cancellation)
-    {
-        using var interrupt=cancellation.Register(Stop);
-        try
-        {
-            await process.StandardInput.WriteLineAsync(request.ToJsonString().AsMemory(),cancellation).ConfigureAwait(false);
-            await process.StandardInput.FlushAsync(cancellation).ConfigureAwait(false);
-            var line=await process.StandardOutput.ReadLineAsync(cancellation).ConfigureAwait(false);
-            cancellation.ThrowIfCancellationRequested();
-            if(line==null)throw new YaxiException("BridgeError","Der YAXI-Dauerauftragsdienst hat keine Antwort geliefert.");
-            var result=JsonNode.Parse(line)?.AsObject()??throw new InvalidDataException("Ungültige Antwort des Dauerauftragsdienstes.");
-            if(result["kind"]?.GetValue<string>()=="error")throw YaxiClient.MapError(result);
-            return result;
-        }
-        catch(IOException) when(cancellation.IsCancellationRequested)
-        {
-            throw new OperationCanceledException(cancellation);
-        }
-    }
-
-    void Stop()
-    {
-        try {if(!process.HasExited)process.Kill();}
-        catch(Exception error) when(error is InvalidOperationException or System.ComponentModel.Win32Exception) {}
-    }
-
-    public void Dispose()
-    {
-        Stop();
-        process.Dispose();
-    }
-}
-
 public sealed record StandingOrder(string Recipient,decimal Amount,string Currency,DateOnly Start,DateOnly? End,
     int? Days,int? Months,int[] VariableMonths,int? Day,string Purpose,string? ExecutionRule,string? Iban=null)
 {
@@ -135,7 +84,7 @@ internal sealed partial class MainWindow
             info.Text=demo?"Demo · Beispieldaten":
                 (cached.Orders.Count==0?"Keine Daueraufträge · ":"")+"Abgerufen "+cached.FetchedAt.LocalDateTime.ToString("g");
         }
-        refresh.Enabled=!demo&&StandingOrdersClient.Available;
+        refresh.Enabled=!demo&&File.Exists(Path.Combine(AppContext.BaseDirectory,"sb_yaxi.dll"));
         refresh.Click+=async (_,_) =>
         {
             refresh.Enabled=false;
@@ -155,22 +104,23 @@ internal sealed partial class MainWindow
         dialog.Controls.Add(controls);
         dialog.Controls.Add(note);
         LoadCache();
-        if(!demo&&!StandingOrdersClient.Available)info.Text="Dauerauftragsdienst fehlt in diesem Build.";
+        if(!demo&&!File.Exists(Path.Combine(AppContext.BaseDirectory,"sb_yaxi.dll")))info.Text="Dauerauftragsdienst fehlt in diesem Build.";
         dialog.ShowDialog(this);
     }
 
-    async Task FetchStandingOrders(Form dialog,Account account,CancellationToken cancellation)
+    async Task FetchStandingOrders(Form dialog,Account account,CancellationToken cancellation,bool interactive=true)
     {
         if(!Unlocked||bankBusy||data.Yaxi is not {} settings||
             data.Connections.Find(connection=>connection.Id==account.ConnectionId) is not {} connection)
             throw new InvalidOperationException("Für dieses Konto ist derzeit kein Bankabruf möglich.");
+        if(!interactive&&(connection.ApprovalRequired||connection.ConnectionData is not {Length:>0}))throw new BankApprovalRequiredException();
         bankBusy=true;
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromMinutes(5));
         bankCancellation=timeout;
         try
         {
-            using var client=new StandingOrdersClient(settings.Integration);
+            using var client=new YaxiClient(settings.Integration);
             using var tickets=new TicketClient();
             using var callback=new LoopbackCallback();
             string ticket=await tickets.IssueAsync("StandingOrders",
@@ -179,8 +129,8 @@ internal sealed partial class MainWindow
             {
                 ["op"]="standingOrders",["ticket"]=ticket,
                 ["credentials"]=new JsonObject{["connectionId"]=connection.ProviderId,
-                    ["userId"]=string.IsNullOrEmpty(connection.UserId)?null:connection.UserId,
-                    ["password"]=string.IsNullOrEmpty(connection.Password)?null:connection.Password,
+                    ["userId"]=!interactive||string.IsNullOrEmpty(connection.UserId)?null:connection.UserId,
+                    ["password"]=!interactive||string.IsNullOrEmpty(connection.Password)?null:connection.Password,
                     ["connectionData"]=System.Text.Json.JsonSerializer.SerializeToNode(connection.ConnectionData)}
             };
             var result=await new BankFlow(client.CallAsync).RunAsync(request,"StandingOrders",challenge=>
@@ -189,7 +139,7 @@ internal sealed partial class MainWindow
                 if(offered.Count>0)data.OfferedTanMethods[connection.Id]=offered;
                 return BankDialogs.Prompt(dialog,client.CallAsync,ticket,callback,challenge,timeout.Token,
                     TanMethods.SelectedIndex(offered,data.PreferredTanMethods.GetValueOrDefault(connection.Id)));
-            },timeout.Token);
+            },timeout.Token,interactive);
             timeout.Token.ThrowIfCancellationRequested();
             string jwt=result["jwt"]?.GetValue<string>()??throw new InvalidDataException("Die Bankantwort enthält keinen Ergebnisnachweis.");
             var rows=TicketClient.DecodeJwt(jwt)["data"]?["data"] as JsonArray

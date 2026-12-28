@@ -47,7 +47,7 @@ json connection(const yaxi::ConnectionInfo& c) {
 }
 json call(yaxi::RoutexClient& client,const json& j) {
     auto op=j.at("op").get<std::string>();
-    if(op=="version") return {{"kind","version"},{"bridge",1},{"sdk","0.2.0"}};
+    if(op=="version") return {{"kind","version"},{"bridge",1},{"sdk","0.4.2"}};
     auto ticket=j.at("ticket").get<std::string>();
     if(op=="search") return result(client.search(ticket,{yaxi::TermSearchFilter{j.at("term").get<std::string>()}},true,30),[](const auto& values){json a=json::array();for(const auto& c:values)a.push_back(connection(c));return json{{"kind","connections"},{"items",a}};});
     if(op=="info") return result(client.info(ticket,j.at("connectionId")),connection);
@@ -58,6 +58,7 @@ json call(yaxi::RoutexClient& client,const json& j) {
         if(service=="Accounts") return result(confirm?client.confirmAccounts(ticket,context):client.respondAccounts(ticket,context,input),response);
         if(service=="Balances") return result(confirm?client.confirmBalances(ticket,context):client.respondBalances(ticket,context,input),response);
         if(service=="Transactions") return result(confirm?client.confirmTransactions(ticket,context):client.respondTransactions(ticket,context,input),response);
+        if(service=="StandingOrders") return result(confirm?client.confirmStandingOrders(ticket,context):client.respondStandingOrders(ticket,context,input),response);
         if(service=="Transfer") return result(confirm?client.confirmTransfer(ticket,context):client.respondTransfer(ticket,context,input),response);
         throw std::invalid_argument("Unknown service");
     }
@@ -71,27 +72,28 @@ json call(yaxi::RoutexClient& client,const json& j) {
     auto session=opt<yaxi::Session>(j,"session");
     if(op=="accounts") return result(client.accounts(access,ticket,{yaxi::AccountField::Iban,yaxi::AccountField::Currency,yaxi::AccountField::OwnerName,yaxi::AccountField::Name,yaxi::AccountField::DisplayName},std::nullopt,session,true),response);
     if(op=="balances") {
-        std::vector<yaxi::AccountReference> accounts;
-        for(const auto& a:j.at("accounts")) accounts.push_back({a.at("iban"),opt<std::string>(a,"currency")});
-        return result(client.balances(access,ticket,accounts,session,true),response);
+        const auto& a = j.at("accounts").at(0);
+        yaxi::IbanAccountReference account{a.at("iban"),opt<std::string>(a,"currency")};
+        return result(client.balances(access,ticket,account,session,true),response);
     }
     if(op=="transactions") return result(client.transactions(access,ticket,session,true),response);
+    if(op=="standingOrders") return result(client.standingOrders(credentials,ticket,session,true),response);
     if(op=="transfer") {
         const auto& t=j.at("transfer");
         yaxi::TransferDetails details{};details.amount=t.at("amount");details.currency=t.at("currency");details.creditorIban=t.at("iban");details.creditorName=t.at("name");details.remittance=opt<std::string>(t,"purpose");
         details.endToEndIdentification=opt<std::string>(t,"endToEndId");
         std::optional<std::chrono::time_point<std::chrono::system_clock>> execution;
         if(j.contains("executionUnix")&&!j["executionUnix"].is_null())execution=std::chrono::system_clock::time_point(std::chrono::seconds(j["executionUnix"].get<int64_t>()));
-        yaxi::AccountReference debtor{j.at("debtorIban"),opt<std::string>(j,"debtorCurrency")};
+        yaxi::IbanAccountReference debtor{j.at("debtorIban"),opt<std::string>(j,"debtorCurrency")};
         const bool instantOnly=j.value("instantOnly",false);
         if(instantOnly && execution)throw std::invalid_argument("Instant transfer cannot be scheduled");
-        auto product=instantOnly?yaxi::PaymentProduct::SepaInstantCreditTransfer:yaxi::PaymentProduct::DefaultSepaCreditTransfer;
+        auto product=j.value("standardOnly",false)||execution ? yaxi::PaymentProduct::SepaCreditTransfer : instantOnly?yaxi::PaymentProduct::SepaInstantCreditTransfer:yaxi::PaymentProduct::DefaultSepaCreditTransfer;
         return result(client.transfer(credentials,ticket,product,{details},debtor,std::nullopt,execution,session),response);
     }
     throw std::invalid_argument("Unknown operation");
 }
 extern "C" {
-__declspec(dllexport) void* sb_yaxi_create(const char* url) noexcept { try { return new yaxi::RoutexClient(url && *url ? std::optional<std::string>(url) : std::nullopt); } catch(...) { return nullptr; } }
+__declspec(dllexport) void* sb_yaxi_create(const char* url) noexcept { try { return new yaxi::RoutexClient({},url && *url ? std::optional<std::string>(url) : std::nullopt); } catch(...) { return nullptr; } }
 __declspec(dllexport) void sb_yaxi_destroy(void* handle) noexcept { delete static_cast<yaxi::RoutexClient*>(handle); }
 __declspec(dllexport) void sb_yaxi_free(char* memory) noexcept { if(memory){ volatile char* p=memory;auto n=std::strlen(memory);while(n--)*p++=0;std::free(memory);} }
 __declspec(dllexport) char* sb_yaxi_call(void* handle,const char* request) noexcept {

@@ -23,6 +23,12 @@ internal sealed class AppPreferences
     public bool LoadTransactionsOnStart { get; set; }
     public bool ShowCategories { get; set; } = true;
     public bool RippleAlwaysOn { get; set; } = true;
+    public bool ShowWeather { get; set; } = true;
+    public bool ImportantAlerts {get;set;}=true;
+    public bool SensitiveAlerts {get;set;}
+    public bool FlatBalance {get;set;}
+    public bool RoundBalances {get;set;}
+    public int RoundStep {get;set;}=5;
     public bool MonthRingEnabled { get; set; } = true;
     public bool MmiIncludeSavings { get; set; } = true;
     public bool MoodEmoji { get; set; }
@@ -48,7 +54,18 @@ internal sealed class AppPreferences
         try { return File.Exists(FilePath) ? JsonSerializer.Deserialize<AppPreferences>(File.ReadAllText(FilePath)) ?? new() : new(); }
         catch (Exception e) when (e is IOException or JsonException) { return new(); }
     }
-    public void Save() { if(Ephemeral)return; Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!); File.WriteAllText(FilePath + ".tmp", JsonSerializer.Serialize(this)); File.Move(FilePath + ".tmp", FilePath, true); }
+    public void Save()
+    {
+        if(Ephemeral)return;
+        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        string temporary=FilePath+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try
+        {
+            File.WriteAllText(temporary,JsonSerializer.Serialize(this));
+            File.Move(temporary,FilePath,true);
+        }
+        finally{File.Delete(temporary);}
+    }
 }
 internal sealed partial class SettingsWindow : Form
 {
@@ -62,7 +79,7 @@ internal sealed partial class SettingsWindow : Form
         this.owner = owner; prefs = owner.Preferences;
         Icon=AppArtwork.CreateTrayIcon();Disposed+=(_,_)=>Icon?.Dispose();
         AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
-        Text = "simplebanking · Einstellungen"; ClientSize = new Size(860, 600); Font = new Font("Segoe UI", 13, FontStyle.Regular, GraphicsUnit.Pixel);
+        Text = "simplebanking · Einstellungen"; ClientSize = new Size(840, 688); Font = new Font("Segoe UI", 13, FontStyle.Regular, GraphicsUnit.Pixel);
         StartPosition = FormStartPosition.CenterParent; MinimumSize = new Size(680,480); MaximizeBox = true;
         var tabs = new TableLayoutPanel { Dock=DockStyle.Left,Width=240,ColumnCount=1,RowCount=9,Padding=new Padding(12,24,12,12),BackColor=ExportDesign.Surface };
         for(int i=0;i<8;i++)tabs.RowStyles.Add(new RowStyle(SizeType.Absolute,48));tabs.RowStyles.Add(new RowStyle(SizeType.Percent,100));
@@ -73,6 +90,7 @@ internal sealed partial class SettingsWindow : Form
             button.Click += (_, _) => { ShowTab(index); prefs.Save(); };
             tabs.Controls.Add(button,0,i);tabButtons.Add(button);
         }
+        AddSettingsSearch(tabs);
         body.BackColor=ExportDesign.Surface;BackColor=body.BackColor;
         body.SizeChanged+=(_,_)=>FitRows();
         Controls.Add(body); Controls.Add(tabs); ShowTab(Math.Clamp(prefs.LastTab, 0, names.Length - 1));
@@ -121,21 +139,25 @@ internal sealed partial class SettingsWindow : Form
         day.Items.AddRange(Enumerable.Range(1,31).Select(i=>(object)(i+". des Monats")).ToArray());body.Controls.Add(day);
         TextLine("Gehalt / Kontoring (0 = automatisch erkennen)");var salary=new NumericUpDown{DecimalPlaces=2,Maximum=10000000,ThousandsSeparator=true};body.Controls.Add(salary);
         TextLine("Dispokredit / Kontoring");var overdraft=new NumericUpDown{DecimalPlaces=2,Maximum=10000000,ThousandsSeparator=true};body.Controls.Add(overdraft);
+        TextLine("Persönlicher Puffer");var buffer=new NumericUpDown{DecimalPlaces=2,Maximum=10000000,ThousandsSeparator=true};body.Controls.Add(buffer);
+        var learned=DashboardWindow.Label("",12);body.Controls.Add(learned);
         TextLine("Toleranz beim Gehaltseingang (Tage)");var tolerance=new NumericUpDown{Maximum=15};body.Controls.Add(tolerance);
         bool loading=false;
         AccountFinanceSettings Current()=>prefs.FinanceFor(((Account)accountPicker.SelectedItem!).Id);
         void Reload() {
-            loading=true;var settings=Current();day.SelectedIndex=Math.Clamp(settings.SalaryDay-1,0,30);day.Visible=settings.SalaryPreset==2;salary.Value=Math.Clamp(settings.SalaryAmount,0,salary.Maximum);overdraft.Value=Math.Clamp(settings.DispoLimit,0,overdraft.Maximum);tolerance.Value=Math.Clamp(settings.SalaryTolerance,0,15);
+            loading=true;var settings=Current();buffer.Value=Math.Clamp(settings.Buffer,0,buffer.Maximum);
+            learned.Text=owner.LearnedPayday(settings) is {} detected?$"Erkannter Gehaltstag · {detected}. des Monats":"";day.SelectedIndex=Math.Clamp(settings.SalaryDay-1,0,30);day.Visible=settings.SalaryPreset==2;salary.Value=Math.Clamp(settings.SalaryAmount,0,salary.Maximum);overdraft.Value=Math.Clamp(settings.DispoLimit,0,overdraft.Maximum);tolerance.Value=Math.Clamp(settings.SalaryTolerance,0,15);
             for(int i=0;i<presets.Controls.Count;i++)((RadioButton)presets.Controls[i]).Checked=i==settings.SalaryPreset;
             loading=false;
         }
         foreach(var (title,index) in new[]{("Anfang",0),("Mitte",1),("Individuell",2)}) {
             var button=new RadioButton {Text=title,Appearance=Appearance.Button,AutoSize=true,FlatStyle=FlatStyle.Flat};
-            button.CheckedChanged+=(_,_)=>{if(loading || !button.Checked)return;Current().SalaryPreset=index;day.Visible=index==2;Save();};presets.Controls.Add(button);
+            button.CheckedChanged+=(_,_)=>{if(loading || !button.Checked)return;Current().SalaryDayChosen=true;Current().SalaryPreset=index;day.Visible=index==2;Save();};presets.Controls.Add(button);
         }
         accountPicker.SelectedIndexChanged+=(_,_)=>Reload();
+        buffer.ValueChanged+=(_,_)=>{if(!loading){Current().Buffer=buffer.Value;Save();}};
         salary.ValueChanged+=(_,_)=>{if(!loading){Current().SalaryAmount=salary.Value;Save();}};overdraft.ValueChanged+=(_,_)=>{if(!loading){Current().DispoLimit=overdraft.Value;Save();}};tolerance.ValueChanged+=(_,_)=>{if(!loading){Current().SalaryTolerance=(int)tolerance.Value;Save();}};
-        day.SelectedIndexChanged+=(_,_)=>{if(loading)return;Current().SalaryDay=day.SelectedIndex+1;Save();};Reload();
+        day.SelectedIndexChanged+=(_,_)=>{if(loading)return;Current().SalaryDayChosen=true;Current().SalaryDay=day.SelectedIndex+1;Save();};Reload();
     }
     internal void ShowReviewTab(int index) => ShowTab(index);
     void ShowTab(int index)
@@ -162,7 +184,11 @@ internal sealed partial class SettingsWindow : Form
                     var row=new Panel{Width=455,Height=52,Margin=new Padding(0,0,0,12)};
                     var logo=BankArtwork.LoadLogo(account,28);
                     var picture=new PictureBox{Location=new Point(0,7),Size=new Size(28,28),Image=logo,SizeMode=PictureBoxSizeMode.Zoom};picture.Disposed+=(_,_)=>logo?.Dispose();
-                    row.Controls.Add(picture);row.Controls.Add(new Label{Text=account.Name+"\n"+account.Iban,Location=new Point(40,4),Size=new Size(405,44)});body.Controls.Add(row);
+                    row.Controls.Add(picture);row.Controls.Add(new Label{Text=account.Name+"\n"+account.Iban,Location=new Point(40,4),Size=new Size(335,44)});
+                    var remove=new Button{Text="Entfernen",AutoSize=true,Location=new Point(376,7),AccessibleName="Konto entfernen · "+account.Name};
+                    remove.Click+=(_,_)=>{if(owner.RemoveLocalAccount(this,account)&&!IsDisposed)ShowTab(1);};
+                    row.Controls.Add(remove);
+                    body.Controls.Add(row);
                 }
                 Action("Konto hinzufügen", owner.AddBankFromSettings);
                 owner.AddTanSettings(body);
@@ -174,17 +200,22 @@ internal sealed partial class SettingsWindow : Form
                 refresh.SelectedIndexChanged += (_, _) => { prefs.RefreshMinutes = minutes[refresh.SelectedIndex]; Save(); }; body.Controls.Add(refresh);
                 break;
             case 2:
-                TextLine("Money Mass Index (MMI)",true);
-                Toggle("Sparbewegungen einbeziehen",prefs.MmiIncludeSavings,v=>prefs.MmiIncludeSavings=v);
-                Action("Financial Health öffnen",()=>owner.OpenDashboard());
+                TextLine("Finanzstatus und Prognose",true);
+                Action("Finanzstatus öffnen",()=>owner.OpenDashboard());
+                Action("Prognose öffnen",()=>owner.OpenDashboard(7));
+                Toggle("Kontowetter statt Kontoring",prefs.ShowWeather,v=>prefs.ShowWeather=v);
+                Toggle("Wichtige Hinweise als Mitteilung",prefs.ImportantAlerts,v=>prefs.ImportantAlerts=v);
+                Toggle("Sensible Hinweise in der App anzeigen",prefs.SensitiveAlerts,v=>prefs.SensitiveAlerts=v);
+                Toggle("Aufrunden",prefs.RoundBalances,v=>prefs.RoundBalances=v);
+                Action("Aufrunden und Übertrag aufs Sparkonto",owner.OpenRoundups);
                 TextLine("Money-Mood", true);
-                Threshold("Tief im Dispo", prefs.Deep, v => prefs.Deep = Math.Min(-1,v));
+                Threshold("Stark im Minus", prefs.Deep, v => prefs.Deep = Math.Min(-1,v));
                 Threshold("Niedriger Stand", prefs.Low, v => prefs.Low = Math.Max(0,v));
                 Threshold("Mittlerer Stand", prefs.Medium, v => prefs.Medium = Math.Max(prefs.Low+1,v));
-                Threshold("Sehr wohlhabend", prefs.VeryGood, v => prefs.VeryGood = Math.Max(prefs.Medium+1,v));
+                Threshold("Großes Polster", prefs.VeryGood, v => prefs.VeryGood = Math.Max(prefs.Medium+1,v));
                 break;
             case 3:
-                TextLine("Darstellung",true);var themes=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,DisplayMember="Value",ValueMember="Key"};var choices=ThemeLibrary.Choices(prefs);themes.Items.AddRange(choices.Cast<object>().ToArray());themes.SelectedIndex=Math.Max(0,choices.FindIndex(c=>c.Key==prefs.ThemeId));themes.SelectionChangeCommitted+=(_,_)=>{if(themes.SelectedItem is KeyValuePair<string,string> choice){ThemeLibrary.Change(prefs,()=>prefs.ThemeId=choice.Key,Save);}};body.Controls.Add(themes);ThemeTools();
+                TextLine("Darstellung",true);Toggle("Default, einfarbig",prefs.FlatBalance,v=>prefs.FlatBalance=v);var themes=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,DisplayMember="Value",ValueMember="Key"};var choices=ThemeLibrary.Choices(prefs);themes.Items.AddRange(choices.Cast<object>().ToArray());themes.SelectedIndex=Math.Max(0,choices.FindIndex(c=>c.Key==prefs.ThemeId));themes.SelectionChangeCommitted+=(_,_)=>{if(themes.SelectedItem is KeyValuePair<string,string> choice){ThemeLibrary.Change(prefs,()=>prefs.ThemeId=choice.Key,Save);}};body.Controls.Add(themes);ThemeTools();
                 Toggle("Dunkle Darstellung",prefs.DarkAppearance,v=>prefs.DarkAppearance=v,"Gilt für Konten, Auswertungen, Einstellungen und Dialoge.");
                 Toggle("Händlerlogos aus dem Internet",prefs.RemoteMerchantLogos,v=>prefs.RemoteMerchantLogos=v,"Bekannte Händlerdomains an Logo.dev senden. Lokale Logos zuerst; 30 Tage Cache, höchstens drei neue Abrufe pro Tag wie auf dem Mac.");
                 TextLine("Kontostand-Anzeige", true);
@@ -203,12 +234,22 @@ internal sealed partial class SettingsWindow : Form
                 TextLine("Mit Windows-PIN, Fingerabdruck oder Gesicht entsperren. Das Masterpasswort bleibt verfügbar.");
                 Action(owner.HelloEnabled?"Windows Hello deaktivieren":"Windows Hello einrichten …",()=>{owner.ConfigureHello(this);if(!IsDisposed)ShowTab(4);});
                 TextLine("App-Passwort", true); Action("Passwort ändern …",()=>{owner.ChangeMasterPassword();if(!IsDisposed)ShowTab(4);}); Action("Sperren", owner.Lock); Action("Entsperren", owner.UnlockFromSettings);
-                TextLine("Sicherung", true); Action("Sicherung erstellen …", owner.BackupFromSettings); break;
+                TextLine("Sicherung", true); Action("Sicherung erstellen …", owner.BackupFromSettings);
+                if(!owner.IsDemo)Action("Lokale Bankdaten zurücksetzen …",()=>{
+                    if(MessageBox.Show(this,"Alle lokalen Konten, Umsätze, Entwürfe und automatischen Sicherungen löschen? Separat exportierte Sicherungen bleiben erhalten.",
+                        "simplebanking zurücksetzen",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+                    Close();
+                    owner.BeginInvoke((Action)owner.ResetLocalData);
+                });
+                break;
             case 5:
                 TextLine("Erinnerungen",true);Action("Microsoft To Do …",owner.OpenTodoSettings);TextLine("simplesend", true); Action("Lizenz aktivieren …",owner.ActivateSimpleSend); Action("Zahlungsjournal",owner.OpenPayments);Action("Vorlagen",owner.OpenPaymentTemplates);TextLine("CLI / MCP",true);Toggle("CLI / MCP aktivieren",prefs.AutomationEnabled,v=>prefs.AutomationEnabled=v,"Zugriff nur mit Client-Token und individuellen Berechtigungen bei entsperrter App. Überweisungsentwürfe benötigen eine Freigabe in simplebanking.");Action("Clients verwalten …",owner.ManageAutomationClients);Action("MCP-Entwürfe prüfen …",owner.ReviewAutomationDrafts);break;
             case 6:
                 BuildAiSettings(); break;
-            case 7: BuildAbout();break;
+            case 7: BuildAbout();
+                TextLine("Unterstützen",true);
+                Action("Einen Kaffee über Ko-fi",()=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://ko-fi.com/N4N11K1NC"){UseShellExecute=true}));
+                Action("Stern auf GitHub",()=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/klotzbrocken/simplebanking-windows"){UseShellExecute=true}));break;
         }
         FitRows();body.ResumeLayout(true);body.AutoScrollPosition=Point.Empty;
     }

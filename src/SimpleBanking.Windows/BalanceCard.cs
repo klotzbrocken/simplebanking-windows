@@ -61,6 +61,10 @@ internal sealed class BalanceCard : Control
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
+        if(e.Button==MouseButtons.Left&&owner.Preferences.RoundBalances&&e.Y<LogicalToDeviceUnits(98)&&e.X<Width*.53){owner.ToggleExactBalance();return;}
+        if(e.Button==MouseButtons.Left&&!owner.IsLocked&&!PrivacyHidden&&!owner.BalancesHidden&&owner.CardView(flyout)==0&&!owner.AllAccountsSelected&&
+            (e.X>Width-LogicalToDeviceUnits(90)&&owner.Preferences.ShowWeather&&owner.Preferences.MonthRingEnabled&&owner.Theme.AccountRing&&!owner.Theme.Lofi&&!owner.Theme.HasRingImage||e.Y>=LogicalToDeviceUnits(98)&&e.X>LogicalToDeviceUnits(36)))
+        {owner.OpenForecast();return;}
         if(e.Button==MouseButtons.Left&&e.X>Width*.53&&!PrivacyHidden&&!owner.BalancesHidden)owner.CycleCardView(flyout);
         else StartRipple(e.Location);
     }
@@ -77,6 +81,7 @@ internal sealed class BalanceCard : Control
         using var g=Graphics.FromImage(bitmap);
         var presentation=BalancePresentation.Create(owner.CurrentBalance,owner.Preferences);var theme=owner.Theme;
         if(!flyout){var offset=owner.PointToClient(PointToScreen(Point.Empty));owner.PaintMood(g,new Rectangle(-offset.X,-offset.Y,owner.ClientSize.Width,owner.ClientSize.Height));}
+        else if(owner.Preferences.FlatBalance)g.Clear(presentation.Top);
         else using(var wash=new LinearGradientBrush(new Rectangle(0,0,bitmap.Width,bitmap.Height),presentation.Top,presentation.Bottom,160f)) {
             g.FillRectangle(wash,0,0,bitmap.Width,bitmap.Height);
         }
@@ -105,7 +110,7 @@ internal sealed class BalanceCard : Control
         float nameWidth=Math.Max(0,Math.Min(g.MeasureString(name,nameFont).Width,width-(theme.Lofi?88:60)-timeWidth));
         g.DrawString(theme.Text(name),nameFont,nameInk,new RectangleF(44,16,nameWidth,24),format);
         g.DrawString(time,detailFont,detailInk,new RectangleF(44+nameWidth,17,timeWidth,24),format);
-        string amount=owner.IsLocked?(owner.NeedsSetup?"Willkommen":"Gesperrt"):(owner.BalancesHidden||PrivacyHidden)?"••••••":owner.CurrentBalance is {} value?UiFormat.Money(value,account?.Currency??"EUR"):"--,-- €";
+        string amount=owner.IsLocked?(owner.NeedsSetup?"Willkommen":"Gesperrt"):(owner.BalancesHidden||PrivacyHidden)?"••••••":owner.CurrentBalance is {} value?(owner.RoundDisplay?"↧ ":"")+UiFormat.Money(value,account?.Currency??"EUR"):"--,-- €";
         int view=PrivacyHidden||owner.BalancesHidden?0:owner.CardView(flyout);
         bool ring=view==0&&(theme.HasRingImage||(theme.AccountRing&&owner.Preferences.MonthRingEnabled))&&!owner.IsLocked&&!(owner.BalancesHidden||PrivacyHidden)&&!aggregate&&account!=null&&!((account.BankName??account.Name).Contains("paypal",StringComparison.OrdinalIgnoreCase));
         float chartWidth=view==0?0:width*.46f;
@@ -125,6 +130,8 @@ internal sealed class BalanceCard : Control
             string text=mode==4&&owner.EstimatedAvailable is {} available
                 ? "Verfügbar · "+UiFormat.Money(available,currency)
                 : owner.CurrentRecurring.Subtitle(mode,owner.CurrentBalance,currency,DateOnly.FromDateTime(DateTime.Today),aggregate);
+            if(!aggregate&&mode==0&&owner.CurrentRecurring.Forecast is {} forecast)
+                text=forecast.Verdict() is {} verdict?verdict+" · "+UiFormat.Money(forecast.Free,currency)+" frei bis "+forecast.End.ToString("dd.MM."):forecast.Reason??text;
             float left=aggregate?16:40;
             g.DrawString(theme.Text(text),detailFont,detailInk,new RectangleF(left,102,width-left-16-(ring?84:0),24),format);
         }
@@ -132,11 +139,20 @@ internal sealed class BalanceCard : Control
             BalanceCardViews.DrawPaydayCalendar(g,new RectangleF(calendarLeft,29,width-calendarLeft-106,108),owner);
         if(ring){
             using var ringImage=theme.Image("ringImage");if(ringImage!=null){ArtworkDrawing.Draw(g,ringImage,new Rectangle((int)width-88,48,72,72));return bitmap;}
+            if(owner.Preferences.ShowWeather&&!theme.Lofi&&presentation.Level<6)
+            {
+                string[] weather=["⛈","🌩","🌧","☁","🌤","☀"];
+                using var glyph=new Font("Segoe UI Emoji",45,GraphicsUnit.Pixel);
+                using var tint=new SolidBrush(presentation.Level>=4?Color.FromArgb(210,144,35):presentation.Ink);
+                using var align=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center};
+                g.DrawString(weather[presentation.Level],glyph,tint,new RectangleF(width-92,40,80,82),align);
+                return bitmap;
+            }
             var state=owner.RingState();var color=state.Dispo||state.Fraction<.34?Color.FromArgb(207,63,70):state.Fraction<.67?Color.FromArgb(220,135,45):Color.FromArgb(37,142,88);
             if(!theme.IsDefault)color=state.Dispo||state.Fraction<.34?theme.Negative:state.Fraction<.67?(theme.Lofi?ColorTranslator.FromHtml("#c08a00"):ThemePalette.Blend(theme.Positive,theme.Negative,.5)):theme.Positive;
             float x=width-88,y=48;g.SmoothingMode=SmoothingMode.AntiAlias;
             if(theme.Lofi){for(int i=0;i<10;i++){using var block=new SolidBrush(i<(int)Math.Round(state.Fraction*10,MidpointRounding.AwayFromZero)?color:ThemePalette.Blend(color,theme.Surface,.18));g.FillRectangle(block,x+6+i*6,y+57,5,8);}}
-            else{using var track=new Pen(Color.FromArgb(45,color),7);g.DrawEllipse(track,x+4,y+4,64,64);if(state.Fraction>0){using var arc=new Pen(color,7){StartCap=LineCap.Round,EndCap=LineCap.Round};g.DrawArc(arc,x+4,y+4,64,64,-90,(float)state.Fraction*360);}}
+            else{using var track=new Pen(Color.FromArgb(45,color),4);g.DrawEllipse(track,x+4,y+4,64,64);if(state.Fraction>0){using var arc=new Pen(color,4){StartCap=LineCap.Round,EndCap=LineCap.Round};g.DrawArc(arc,x+4,y+4,64,64,-90,(float)state.Fraction*360);}}
             using var dayFont=theme.Font(theme.Lofi?22:20,true);using var monthFont=theme.Font(theme.Lofi?11:9);using var brush=new SolidBrush(color);using var centered=new StringFormat{Alignment=StringAlignment.Center};
             g.DrawString(DateTime.Today.Day.ToString("00"),dayFont,brush,new RectangleF(x,y+(theme.Lofi?2:18),72,30),centered);g.DrawString(DateTime.Today.ToString("MMM",System.Globalization.CultureInfo.GetCultureInfo("de-DE")).ToUpperInvariant(),monthFont,brush,new RectangleF(x,y+(theme.Lofi?33:43),72,20),centered);
         }

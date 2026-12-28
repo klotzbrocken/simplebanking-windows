@@ -6,7 +6,7 @@ internal sealed class SettingsTab(int index,string title,Func<bool> selected) : 
 {
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaintBackground(e);
-        var theme=ThemeStyling.Current;bool active=selected();Color[] palette=[Color.FromArgb(30,119,207),Color.FromArgb(22,145,125),Color.FromArgb(105,79,194),Color.FromArgb(208,120,24),Color.FromArgb(41,144,75),Color.FromArgb(208,74,109),Color.FromArgb(108,83,187),Color.FromArgb(44,136,184)];var color=palette[index];
+        var theme=ThemeStyling.Current;bool active=selected();var color=theme.IsDark?Color.Salmon:Color.FromArgb(188,49,60);
         var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
         float dpi=DeviceDpi/96f;if(active){using var background=new SolidBrush(ThemePalette.Blend(theme.Accent,theme.Surface,.15));using var selectedShape=ExportDesign.Round(new RectangleF(0,2,Width,Height-4),theme.SquareControls?0:4*dpi);g.FillPath(background,selectedShape);using var marker=new SolidBrush(ExportDesign.Accent);using var markerShape=ExportDesign.Round(new RectangleF(0,(Height-16*dpi)/2,3*dpi,16*dpi),1.5f*dpi);g.FillPath(marker,markerShape);}if(theme.GlyphControls){using var tile=new SolidBrush(Color.FromArgb(28,color));g.FillEllipse(tile,12*dpi,10*dpi,28*dpi,28*dpi);}using var pen=new Pen(color,1.7f);
         var state=g.Save();float scale=DeviceDpi/96f;g.TranslateTransform(18*scale,16*scale);g.ScaleTransform(scale,scale);

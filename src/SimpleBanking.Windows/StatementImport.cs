@@ -92,7 +92,7 @@ internal sealed partial class MainWindow
                 epoch!=Volatile.Read(ref securityEpoch)||!data.Accounts.Any(a=>a.Id==account.Id))return;
             additions=StatementImport.NewEntries(data.Entries,parsed);
             var previous=data.Entries.ToList();var previousAssignments=new Dictionary<string,string>(data.RecurringAssignments);
-            try{data.Entries.AddRange(additions);ApplyAnalysisRules(new HashSet<string>{account.Id},true);Save();}catch{data.Entries=previous;data.RecurringAssignments=previousAssignments;throw;}
+            try{data.Entries.AddRange(additions);ApplyMerchantRules();Save();}catch{data.Entries=previous;data.RecurringAssignments=previousAssignments;throw;}
             Populate();status.Text=$"{additions.Count} importiert · {parsed.Count-additions.Count} bereits vorhanden";
             await AutomaticallyCategorize(account.Id,additions.Select(e=>e.Id).ToHashSet());
         }catch(Exception e) when(e is IOException or XmlException or FormatException or InvalidDataException or Microsoft.VisualBasic.FileIO.MalformedLineException){MessageBox.Show(this,e.Message,"Import nicht abgeschlossen");}

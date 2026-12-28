@@ -43,6 +43,8 @@ internal static class LocalAutomation
         var from=args["date_from"] is {} start?DateOnly.ParseExact(start.GetValue<string>(),"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture):today.AddDays(1-days);
         var to=args["date_to"] is {} finish?DateOnly.ParseExact(finish.GetValue<string>(),"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture):today;
         if(from>to)throw new InvalidDataException("Ungültiger Zeitraum");
+        var flows=name is "get_monthly_overview" or "get_categories" or "get_merchants"
+            ? MonthlyFlows.For(data,preferences??new(),account,today) : null;
         var rows=data.Entries.Where(e=>(account==null||e.AccountId==account)&&e.Date>=from&&e.Date<=to&&(name=="get_transactions"||e.Date<=today)
             &&(args["currency"]==null||e.Currency==args["currency"]!.GetValue<string>())
             &&(args["category"]==null||e.Category==args["category"]!.GetValue<string>()||
@@ -50,10 +52,11 @@ internal static class LocalAutomation
             &&(args["search"]==null||(e.Merchant+" "+e.Purpose).Contains(args["search"]!.GetValue<string>(),StringComparison.OrdinalIgnoreCase))
             &&(args["min_amount"]==null||e.Amount>=args["min_amount"]!.GetValue<decimal>())
             &&(args["max_amount"]==null||e.Amount<=args["max_amount"]!.GetValue<decimal>()))
+            .Where(e=>flows==null||flows.Includes(e))
             .Select(e=>e with {Category=BookingCategories.Display(data,e.Category)}).ToArray();
         return name switch{
             "get_accounts"=>data.Accounts.Where(a=>account==null||a.Id==account).Select(a=>new{id=a.Id,name=a.Name,iban=a.Iban,currency=a.Currency,balance=a.BalanceKnown?(decimal?)a.Balance:null}).ToArray(),
-            "get_transactions"=>rows.OrderByDescending(e=>e.Date).ThenBy(e=>e.AccountId,StringComparer.Ordinal).ThenBy(e=>e.Id,StringComparer.Ordinal).Skip(offset).Take(limit).Select(e=>new{id=e.Id,account_id=e.AccountId,date=e.Date,amount=e.Amount,currency=e.Currency,merchant=e.Merchant,purpose=e.Purpose,category=e.Category,pending=e.Pending}).ToArray(),
+            "get_transactions"=>rows.OrderByDescending(e=>e.Date).Skip(offset).Take(limit).Select(e=>new{id=e.Id,account_id=e.AccountId,date=e.Date,amount=e.Amount,currency=e.Currency,merchant=e.Merchant,purpose=e.Purpose,category=e.Category,pending=e.Pending}).ToArray(),
             "get_spending_summary"=>rows.Where(e=>!e.Pending&&e.Amount<0).GroupBy(e=>(e.Currency,e.Category)).Select(g=>new{currency=g.Key.Currency,category=g.Key.Category,total=g.Sum(e=>e.Amount),count=g.Count()}).ToArray(),
             "get_monthly_overview"=>rows.Where(e=>!e.Pending).GroupBy(e=>(e.Date.Year,e.Date.Month,e.Currency)).OrderBy(g=>g.Key.Year).ThenBy(g=>g.Key.Month).Select(g=>new{year=g.Key.Year,month=g.Key.Month,currency=g.Key.Currency,income=g.Where(e=>e.Amount>0).Sum(e=>e.Amount),expenses=g.Where(e=>e.Amount<0).Sum(e=>e.Amount)}).ToArray(),
             "get_categories"=>rows.Where(e=>!e.Pending).GroupBy(e=>(e.Currency,e.Category)).OrderBy(g=>g.Key.Currency).ThenBy(g=>g.Key.Category).Select(g=>new{currency=g.Key.Currency,category=g.Key.Category,count=g.Count(),income=g.Where(e=>e.Amount>0).Sum(e=>e.Amount),expenses=g.Where(e=>e.Amount<0).Sum(e=>e.Amount)}).Skip(offset).Take(limit).ToArray(),
@@ -71,11 +74,13 @@ internal static class LocalAutomation
             (currency == null || a.Currency == currency)).ToArray();
         var ids = accounts.Select(a => a.Id).ToHashSet();
         var monthStart = new DateOnly(today.Year, today.Month, 1);
-        var rows = data.Entries.Where(e => ids.Contains(e.AccountId) && !e.Pending &&
+        var flows=MonthlyFlows.For(data,preferences,account,today);
+        var rows = data.Entries.Where(e => ids.Contains(e.AccountId) && flows.Includes(e) &&
             e.Date >= monthStart && e.Date <= today).ToLookup(e => e.Currency);
         return new
         {
             month_start = monthStart,
+            excludes = account==null?"pending, savings, internal transfers":"pending, savings",
             accounts = accounts.Select(a => new
             {
                 account_id = a.Id, name = a.Name, currency = a.Currency,
@@ -109,11 +114,12 @@ internal static class LocalAutomation
             var summary=RecurringSummary.Calculate(rows,a,preferences.FinanceFor(a.Id),today,data.RecurringAssignments,data.Rules,
                 data.StandingOrders.GetValueOrDefault(a.Id),data.Accounts);
             object items=name=="get_fixed_costs"
-                ? (summary.CycleStart is {} start && summary.CycleEnd is {} end?RecurringCosts.OutstandingPayments(summary.Payments,start,end):Enumerable.Empty<RecurringPayment>()).Select(p=>new{merchant=p.Merchant,group_key=p.GroupKey,amount=p.AverageAmount,frequency=Subscriptions.Frequency(p.Frequency),last_date=p.LastDate,next_date=RecurringCosts.NextExpected(p)}).ToArray()
+                ? (summary.Forecast?.Year??[]).Where(e=>e.Date<summary.Forecast!.Horizon&&e.Amount<0&&!e.Savings)
+                    .Select(e=>new{merchant=e.Name,group_key=e.Contract?.GroupKey??e.Name,amount=-e.Amount,frequency=e.Contract is {} p?Subscriptions.Frequency(p.Frequency):"Einmalig",last_date=e.Contract?.LastDate,next_date=e.Date}).ToArray()
                 : Subscriptions.ForAccount(rows,a,summary,data.Rules,data.RecurringAssignments)
                     .Where(s=>tab==null||Fold(s.Tab)==Fold(tab))
                     .Select(s=>new{merchant=s.Name,group_key=s.Id,amount=s.Average,monthly_amount=s.Monthly,frequency=Subscriptions.Frequency(s.Cadence),last_date=s.LastDate,tab=s.Tab,cancellation_url=s.CancellationUrl}).ToArray();
-            return new{account_id=a.Id,account_name=a.Name,currency=a.Currency,calculated_at=DateTimeOffset.UtcNow,bank_data_updated_at=a.BalanceFetchedAt,cycle_start=summary.CycleStart,cycle_end=summary.CycleEnd,outstanding=name=="get_fixed_costs"?summary.Outstanding:null,items};
+            return new{account_id=a.Id,account_name=a.Name,currency=a.Currency,calculated_at=DateTimeOffset.UtcNow,bank_data_updated_at=a.BalanceFetchedAt,cycle_start=summary.CycleStart,cycle_end=summary.CycleEnd,outstanding=name=="get_fixed_costs"?summary.Outstanding:null,verdict=summary.Forecast?.Verdict(),free=summary.Forecast?.Free,reason=summary.Forecast?.Reason,items};
         }).ToArray();
     }
     internal static async Task<string?> ReadRequest(TextReader reader,CancellationToken cancellation) {

@@ -2,7 +2,7 @@ namespace SimpleBanking;
 
 internal static class BookingEnrichment
 {
-    internal static bool HasLocalData(Entry e)=>e.Read||e.Flagged||e.Note.Length>0||e.Attachments?.Count>0||e.ReminderAt!=null||e.CustomLogo!=null||e.CategoryManual||e.MerchantOverride!=null||e.ToDo!=null||e.Category is not ("" or "Unkategorisiert");
+    internal static bool HasLocalData(Entry e)=>e.RefundExpected!=null||e.Read||e.Flagged||e.Note.Length>0||e.Attachments?.Count>0||e.ReminderAt!=null||e.CustomLogo!=null||e.CategoryManual||e.MerchantOverride!=null||e.ToDo!=null||e.Category is not ("" or "Unkategorisiert");
     internal static (List<Entry> Entries,List<Entry> Unmatched) Refresh(IEnumerable<Entry> existing,IEnumerable<Entry> orphaned,IEnumerable<Entry> incoming,string accountId,DateOnly from,DateOnly to) {
         var old=existing.ToList();var priorOrphans=orphaned.ToList();var rows=incoming.ToList();var unmatched=new List<Entry>();
         if(rows.Count==0)return (old,priorOrphans);
@@ -16,6 +16,14 @@ internal static class BookingEnrichment
         var protectedVersions=old.Where(e=>e.AccountId==accountId&&!ids.Contains(e.Id)
             &&e.BankRecord!=null&&!e.Pending&&(!string.IsNullOrEmpty(e.Note)||e.Flagged||e.Attachments?.Count>0)
             &&BankBookingVersions.Key(e) is {} key&&currentVersions.Contains(key)).ToList();
+        // Keep annotated originals visible, but carry an unambiguous personal category to the revised bank record too.
+        if(protectedVersions.Count>0)
+        {
+            var manual=protectedVersions.Where(e=>e.CategoryManual).ToLookup(BankBookingVersions.Key);
+            for(int i=0;i<rows.Count;i++)
+                if(BankBookingVersions.Key(rows[i]) is {} key && manual[key].Take(2).ToArray() is [var prior])
+                    rows[i]=rows[i] with{Category=prior.Category,CategoryManual=true,Suggested=false};
+        }
         var protectedIds=protectedVersions.Select(e=>e.Id).ToHashSet();
         rows=Reconcile(old.Concat(priorOrphans).Where(e=>e.AccountId==accountId&&!protectedIds.Contains(e.Id))
             .DistinctBy(e=>e.Id),rows,unmatched,matched);
@@ -37,16 +45,55 @@ internal static class BookingEnrichment
         else {using var stream=new MemoryStream(bytes);using var image=Image.FromStream(stream);if(image.Width>20000||image.Height>20000)throw new InvalidDataException("Bildabmessungen zu groß.");}
         return new(Guid.NewGuid().ToString("N"),Path.GetFileName(path),bytes);
     }
-    internal static Entry Preserve(Entry current,Entry old)=>current with {Category=old.Category,CategoryManual=old.CategoryManual,Note=old.Note,Read=old.Read,Flagged=old.Flagged,Attachments=old.Attachments,ReminderAt=old.ReminderAt,ReminderDone=old.ReminderDone,ToDo=old.ToDo,CustomLogo=old.CustomLogo,MerchantOverride=old.MerchantOverride};
+    internal static Entry Preserve(Entry current,Entry old)=>current with {Category=old.Category,CategoryManual=old.CategoryManual,Note=old.Note,Read=old.Read,Flagged=old.Flagged,Attachments=old.Attachments,ReminderAt=old.ReminderAt,ReminderDone=old.ReminderDone,ToDo=old.ToDo,RefundExpected=old.RefundExpected,Suggested=old.Suggested,AppliedRule=old.AppliedRule,MerchantIdentity=old.MerchantIdentity,CustomLogo=old.CustomLogo,MerchantOverride=old.MerchantOverride};
     // Match each old occurrence at most once. Ambiguous matches are left untouched rather than moving attachments to the wrong booking.
     internal static List<Entry> Reconcile(IEnumerable<Entry> oldEntries,IEnumerable<Entry> incoming,ICollection<Entry>? unmatched=null,ISet<string>? matched=null){
-        var available=oldEntries.ToList();var output=new List<Entry>();
-        foreach(var current in incoming){
-            var candidates=available.Where(e=>e.AccountId==current.AccountId&&e.Currency==current.Currency&&e.Id==current.Id).ToArray();
-            if(candidates.Length!=1&&current.EndToEndId.Length>0&&current.EndToEndId!="NOTPROVIDED")candidates=available.Where(e=>e.AccountId==current.AccountId&&e.Currency==current.Currency&&e.EndToEndId==current.EndToEndId&&e.Amount==current.Amount).ToArray();
-            if(candidates.Length!=1)candidates=available.Where(e=>e.AccountId==current.AccountId&&e.Currency==current.Currency&&e.Amount==current.Amount&&(e.OriginalMerchant??e.Merchant)==(current.OriginalMerchant??current.Merchant)&&e.Purpose==current.Purpose&&(e.Date==current.Date||e.Pending&&!current.Pending&&Math.Abs(e.Date.DayNumber-current.Date.DayNumber)<=7)).ToArray();
-            if(candidates.Length==1){output.Add(Preserve(current,candidates[0]));matched?.Add(candidates[0].Id);available.Remove(candidates[0]);}else output.Add(current);
-        }if(unmatched!=null)foreach(var item in available.Where(HasLocalData))unmatched.Add(item);return output;
+        var prior=oldEntries.ToArray();
+        var rows=incoming.ToArray();
+        var output=new List<Entry>(rows.Length);
+        if(prior.Length==0)return rows.ToList();
+        static (string,string,string) Id(Entry e)=>(e.AccountId,e.Currency,e.Id);
+        static (string,string,decimal,string) Reference(Entry e)=>(e.AccountId,e.Currency,e.Amount,e.EndToEndId);
+        static (string,string,decimal,string,string) Details(Entry e)=>
+            (e.AccountId,e.Currency,e.Amount,e.OriginalMerchant??e.Merchant,e.Purpose);
+        var indices=Enumerable.Range(0,prior.Length);
+        var byId=indices.ToLookup(i=>Id(prior[i]));
+        // Reserve stable IDs before attempting any weaker matches in bank order.
+        var reserved=rows.Select(Id).ToHashSet();
+        var fallback=indices.Where(i=>!reserved.Contains(Id(prior[i]))).ToArray();
+        var byReference=fallback.ToLookup(i=>Reference(prior[i]));
+        var byDetails=fallback.ToLookup(i=>Details(prior[i]));
+        var byVersion=fallback.Where(i=>prior[i].BankRecord!=null)
+            .ToLookup(i=>(prior[i].AccountId,BankBookingVersions.Key(prior[i])));
+        var consumed=new bool[prior.Length];
+        int Unique(IEnumerable<int> candidates)
+        {
+            int found=-1;
+            foreach(int i in candidates)
+            {
+                if(consumed[i])continue;
+                if(found>=0)return -1;
+                found=i;
+            }
+            return found;
+        }
+        foreach(var current in rows)
+        {
+            int match=Unique(byId[Id(current)]);
+            if(match<0 && BankBookingVersions.Key(current) is {} version)
+                match=Unique(byVersion[(current.AccountId,version)]);
+            if(match<0 && current.EndToEndId.Length>0 && !current.EndToEndId.Equals("NOTPROVIDED",StringComparison.OrdinalIgnoreCase))
+                match=Unique(byReference[Reference(current)]);
+            if(match<0)match=Unique(byDetails[Details(current)].Where(i=>prior[i].Date==current.Date||
+                prior[i].Pending&&!current.Pending&&Math.Abs(prior[i].Date.DayNumber-current.Date.DayNumber)<=7));
+            if(match<0){output.Add(current);continue;}
+            consumed[match]=true;
+            matched?.Add(prior[match].Id);
+            output.Add(Preserve(current,prior[match]));
+        }
+        if(unmatched!=null)
+            foreach(int i in indices)if(!consumed[i]&&HasLocalData(prior[i]))unmatched.Add(prior[i]);
+        return output;
     }
 }
 

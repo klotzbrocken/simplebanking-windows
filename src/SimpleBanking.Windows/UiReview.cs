@@ -26,6 +26,15 @@ internal static class UiReview
                 }
                 graphics.DrawImageUnscaled(layer,location);
             }
+            // DrawToBitmap paints sibling controls in reverse order. Include visible
+            // top-level suggestions above the underlying page, as on screen.
+            foreach(var list in form.Controls.OfType<ListBox>().Where(c=>c.Visible&&c.AccessibleName is "Suchtreffer" or "Bisherige Empfänger"))
+            {
+                using var layer=new Bitmap(list.Width,list.Height);
+                list.DrawToBitmap(layer,new Rectangle(Point.Empty,layer.Size));
+                using var graphics=Graphics.FromImage(bitmap);
+                graphics.DrawImageUnscaled(layer,list.PointToScreen(Point.Empty)-new Size(form.Left,form.Top));
+            }
             bitmap.Save(Path.Combine(folder, name + ".png")); form.Hide();
         }
         using(var dialog=new UnlockDialog(false,(p,enroll)=>p=="correct"?null:"Falsches Master-Passwort.",()=>"Windows Hello abgebrochen.")) {
@@ -119,10 +128,10 @@ internal static class UiReview
         if (main.AllAccountsSelected || main.CurrentBalance != 3284.52m) throw new InvalidOperationException("Returning to a single account failed.");
         Capture(main, "transactions");
         main.Show();Application.DoEvents();
-        Descendants(main).OfType<HeaderIcon>().Single(c=>c.AccessibleName=="Filter einblenden").PerformClick();
+        Descendants(main).OfType<HeaderIcon>().Single(c=>c.AccessibleName=="Suchen").PerformClick();
         var pills=Descendants(main).OfType<FilterPill>().ToArray();pills.Single(p=>p.Text=="Vorgemerkt").PerformClick();pills.Single(p=>p.Text=="Ausgaben").PerformClick();
         if(pills.Count(p=>p.Selected)!=2)throw new InvalidOperationException("Filter selection is not combinable.");Capture(main,"transactions-filter");
-        main.Show();pills.Single(p=>p.Text=="Alle").PerformClick();if(pills.Count(p=>p.Selected)!=1)throw new InvalidOperationException("All did not reset filters.");Descendants(main).OfType<HeaderIcon>().Single(c=>c.AccessibleName=="Filter einblenden").PerformClick();
+        main.Show();pills.Single(p=>p.Text=="Alle").PerformClick();if(pills.Count(p=>p.Selected)!=1)throw new InvalidOperationException("All did not reset filters.");Descendants(main).OfType<HeaderIcon>().Single(c=>c.AccessibleName=="Suchen").PerformClick();
 
         using(var chatTimer=new System.Windows.Forms.Timer{Interval=80}) {
             bool reviewed=false;
@@ -281,7 +290,7 @@ internal static class UiReview
         main.SelectAllAccounts();if(Descendants(flyout).OfType<QuickSendPanel>().Any())throw new InvalidOperationException("Quick Send remains available without a single source account.");main.SelectFlyoutAccount(0);
         main.Show();Application.DoEvents();
         var commands=main.Controls.Find("TransactionCommands",true).Single();
-        foreach(string action in new[]{"Suchen","Filter einblenden","Dashboard","Attention Inbox","Weitere Aktionen","Geld senden","Aktualisieren"})
+        foreach(string action in new[]{"Suchen","Dashboard","Attention Inbox","Weitere Aktionen","Geld senden"})
         {
             var command=Descendants(commands).Single(c=>c.AccessibleName==action);
             if(!command.Visible||command.Right>commands.ClientSize.Width)
@@ -329,13 +338,16 @@ internal static class UiReview
                 throw new InvalidOperationException("Resizing the wide window broke its command bar.");
             main.ClientSize=preset;
         }
+        Application.DoEvents();
+        if(compactList.Bounds.IntersectsWith(floatingHost.Bounds)||floatingHost.Right>main.ClientSize.Width)
+            throw new InvalidOperationException("Wide command bar overlaps the transaction list.");
         Capture(main,"commands-wide");
         main.Show();
         sidebarCommand.PerformClick();
         if(!main.Controls.Find("DockedSidebar",true).Any(panel=>panel.Visible))
             throw new InvalidOperationException("Sidebar did not open on demand.");
         var sidebar=main.Controls.Find("DockedSidebar",true).Single();
-        foreach(var (section,entry) in new[]{("Konten","Alle Konten"),("Kategorien","Alle Kategorien"),("Auswertungen","Money Mass Index")})
+        foreach(var (section,entry) in new[]{("Konten","Alle Konten"),("Kategorien","Alle Kategorien"),("Auswertungen","Finanzstatus")})
         {
             var heading=Descendants(sidebar).OfType<Button>().Single(button=>button.AccessibleName==section);
             var row=Descendants(sidebar).OfType<Button>().First(button=>button.Text.StartsWith(entry,StringComparison.Ordinal));
@@ -388,17 +400,17 @@ internal static class UiReview
         foreach(string themeId in new[]{"sunrise","gameboy","btx"}){main.Preferences.ThemeId=themeId;main.ApplyPreferences();Capture(main,"theme-"+themeId);flyout.RefreshCards();Capture(flyout,"theme-flyout-"+themeId);if(themeId=="btx"){flyout.Show();Descendants(flyout).OfType<BalanceCard>().Single().StartRipple();if(Descendants(flyout).OfType<BalanceCard>().Single().RippleRunning)throw new InvalidOperationException("BTX started a disabled ripple.");flyout.Hide();}}
         main.Preferences.ThemeId="default";main.Preferences.DarkAppearance=true;main.ApplyPreferences();Capture(main,"theme-dark");main.Preferences.DarkAppearance=false;main.ApplyPreferences();
         using(var dashboard=new DashboardWindow(main)) {
-            for(int tab=0;tab<6;tab++){dashboard.ShowTab(tab);Capture(dashboard,"dashboard-"+tab);}dashboard.ShowSubscriptionMode("Statistik");Capture(dashboard,"subscriptions-statistics");dashboard.ShowSubscriptionMode("Kalender");Capture(dashboard,"subscriptions-calendar");
+            for(int tab=0;tab<8;tab++){dashboard.ShowTab(tab);Capture(dashboard,"dashboard-"+tab);}dashboard.ShowSubscriptionMode("Statistik");Capture(dashboard,"subscriptions-statistics");dashboard.ShowSubscriptionMode("Kalender");Capture(dashboard,"subscriptions-calendar");
         }
         using(var assistant=new RuleAssistant(main,main.AnalysisSnapshot()))Capture(assistant,"rule-assistant");
         void Modal(Action open,string title,string filename){using var timer=new System.Windows.Forms.Timer{Interval=100};bool captured=false;timer.Tick+=(_,_)=>{var form=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.Text==title);if(form==null)return;timer.Stop();Capture(form,filename);captured=true;form.Close();};timer.Start();open();timer.Stop();if(!captured)throw new InvalidOperationException("Modal review not captured: "+title);}
-        Modal(main.OpenAttentionInbox,"Attention Inbox","attention-inbox");
+        Modal(main.OpenAttentionInbox,"Was muss ich tun?","attention-inbox");
         Modal(main.OpenDirectDebits,"Lastschriften","lastschriften");
         Modal(main.OpenPayments,"simplesend · Demo-Journal","payment-journal");
         Modal(main.OpenPaymentTemplates,"simplesend · Vorlagen","payment-templates");
         using(var merchantEditor=new MerchantRuleEditor(new("review",true,100,"Empfänger","Enthält","rewe","Mein Supermarkt"),DemoData.Create().Entries))Capture(merchantEditor,"merchant-rule-editor");
         Modal(main.OpenMerchantRules,"Händler-Regeln","merchant-rules");
-        Modal(main.OpenRoundups,"Aufrunden · Spartopf","roundups");
+        Modal(main.OpenRoundups,"Aufrunden","roundups");
         Modal(main.OpenAiChat,"AI-Assistent · DEMO","ai-demo");
         using(var updater=new UpdateWindow(true)){Capture(updater,"p2-updater");updater.Show();Descendants(updater).OfType<Button>().Single(b=>b.Text=="Nach Updates suchen").PerformClick();Capture(updater,"p2-updater-demo");}
         using(var clientEditor=new AutomationClientEditor(fixtureData.Accounts))Capture(clientEditor,"p2-mcp-client-editor");
@@ -425,8 +437,14 @@ internal static class UiReview
             Capture(transfer,"transfer-demo");transfer.Show();Descendants(transfer).OfType<Button>().Single(b=>b.Text=="Demo-Versand prüfen").PerformClick();if(!transfer.SendRequested||transfer.Draft?.Amount!=25)throw new InvalidOperationException("Demo transfer review did not preserve draft.");transfer.Hide();
         }
         using(var transfer=new TransferWindow(DemoData.Create().Accounts[0],DemoData.Create().PaymentTemplates[0].Draft,true)){
-            transfer.Show();var instant=Descendants(transfer).OfType<CheckBox>().Single(c=>c.AccessibleName=="Nur Echtzeit");
-            instant.Checked=true;Capture(transfer,"transfer-instant-only");
+            transfer.Show();var instant=Descendants(transfer).OfType<CheckBox>().Single(c=>c.AccessibleName=="Echtzeit");
+            ThemeStyling.Apply(transfer);
+            var compactSize=transfer.ClientSize;
+            Descendants(transfer).OfType<Button>().Single(b=>b.Text.StartsWith("Ausführung")).PerformClick();
+            Application.DoEvents();
+            if(!instant.Visible||transfer.ClientSize!=compactSize||Descendants(transfer).OfType<FlowLayoutPanel>().Single(c=>c.Name=="TransferScrollBody").HorizontalScroll.Visible)
+                throw new InvalidOperationException("Expanded transfer settings do not fit the compact window.");
+            instant.Checked=true;Capture(transfer,"transfer-instant");
             var date=Descendants(transfer).OfType<DateTimePicker>().Single();date.Checked=true;date.Value=DateTime.Today.AddDays(1);Application.DoEvents();
             if(instant.Enabled||instant.Checked)throw new InvalidOperationException("Scheduled transfer retained instant-only mode.");
             transfer.Close();
@@ -435,6 +453,16 @@ internal static class UiReview
         settings.ShowReviewTab(3); Capture(settings,"settings-behavior");if(main.Preferences.ThemeId!=selectedTheme)throw new InvalidOperationException("Opening settings changed the selected theme.");
         settings.ShowReviewTab(1); Capture(settings,"settings-accounts");
         for(int tab=0;tab<8;tab++){settings.ShowReviewTab(tab);Capture(settings,"settings-tab-"+tab);}
+        settings.Show();
+        var lookup=Descendants(settings).OfType<TextBox>().Single(c=>c.AccessibleName=="Einstellungen suchen");
+        lookup.Focus();
+        lookup.Text="Kontowetter";
+        Application.DoEvents();
+        var hits=Descendants(settings).OfType<ListBox>().Single(c=>c.AccessibleName=="Suchtreffer");
+        if(!hits.Visible||!hits.Items.Cast<string>().Any(s=>s.Contains("Kontowetter"))||main.Preferences.ThemeId!=selectedTheme)
+            throw new InvalidOperationException("Settings search failed or changed the theme.");
+        Capture(settings,"settings-search");
+        lookup.Clear();
         using var setup = new BankSetupWindow(new(false), true); Capture(setup, "welcome");
         setup.Show(); setup.VerifyNavigation(); setup.Hide();
         setup.Show(); setup.VerifyApproval(Capture); setup.Hide();
@@ -469,7 +497,11 @@ internal static class UiReview
         }
         if(saved?.ReminderAt!=DateTime.Today.AddDays(2).AddHours(10))throw new InvalidOperationException("Reminder icon did not save selected date.");
         if(!Descendants(details).OfType<Button>().Any(b=>b.AccessibleName=="Händlerlogo ändern")||Descendants(details).Any(c=>c.Text=="Bild auswählen …"))throw new InvalidOperationException("Logo action must live on the amount artwork.");
-        var category = Descendants(details).OfType<ComboBox>().Single(c=>c.Name!="LogoScope"); category.SelectedValue = "Shopping";
+        var category = Descendants(details).OfType<ComboBox>().Single(c=>c.Name!="LogoScope"); if(category.SelectedItem is not KeyValuePair<string,string> current||current.Key!=original.Category)
+            throw new InvalidOperationException("The selected category does not match the booking.");
+        if(scrolledRight(details))throw new InvalidOperationException("Booking details overflow horizontally.");
+        static bool scrolledRight(TransactionDetails form)=>form.Controls.OfType<FlowLayoutPanel>().Single().HorizontalScroll.Visible;
+        category.SelectedItem=category.Items.Cast<KeyValuePair<string,string>>().Single(pair=>pair.Key=="Shopping");
         if (saved?.Category != "Shopping" || saved.Id != original.Id || saved.AccountId != original.AccountId) throw new InvalidOperationException("Detail category save changed the wrong booking.");
         var note = Descendants(details).OfType<TextBox>().Single(c => c.Name=="BookingNote"); note.Text = "Synthetische Prüfnotiz";
         var scroller = details.Controls.OfType<FlowLayoutPanel>().Single(); scroller.ScrollControlIntoView(note.Parent!); Application.DoEvents(); if(!details.FlushNote())throw new InvalidOperationException("Note flush failed.");

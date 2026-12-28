@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -21,6 +22,11 @@
 #define YAXI_API
 #endif
 
+// The built-in HTTP stack is not available on Android
+#if defined(__ANDROID__) && !defined(YAXI_NO_BUILTIN_HTTP)
+#define YAXI_NO_BUILTIN_HTTP
+#endif
+
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4251) // member needs dll-interface
@@ -34,6 +40,47 @@ using ConnectionData = std::vector<uint8_t>;
 using Session = std::vector<uint8_t>;
 using InputContext = std::vector<uint8_t>;
 using ConfirmationContext = std::vector<uint8_t>;
+
+/**
+ * A single HTTP header. `value` holds the raw bytes, as header values are not
+ * guaranteed to be valid UTF-8.
+ */
+struct HttpHeader {
+    std::string name;
+    std::vector<uint8_t> value;
+};
+
+/**
+ * An HTTP request to be performed by an `HttpTransport`.
+ */
+struct HttpRequest {
+    std::string method; // "GET" or "POST"
+    std::string url;
+    std::vector<HttpHeader> headers;
+    std::vector<uint8_t> body;
+};
+
+/**
+ * An HTTP response produced by an `HttpTransport`.
+ */
+struct HttpResponse {
+    uint16_t status;
+    std::vector<HttpHeader> headers;
+    std::vector<uint8_t> body;
+};
+
+/**
+ * HTTP transport used by `RoutexClient` to talk to the YAXI service.
+ *
+ * Optionally supply your application's own HTTP stack instead of the built-in
+ * one. The callback is invoked synchronously on the calling thread and is
+ * expected to block until the response is available. Throw any `std::exception`
+ * on a transport failure — it surfaces as a `RequestError` from the
+ * `RoutexClient` method that triggered it.
+ *
+ * The transport must not call into the `RoutexClient` that invoked it.
+ */
+using HttpTransport = std::function<HttpResponse(const HttpRequest &request)>;
 
 class YAXI_API RequestError : public std::runtime_error {
   public:
@@ -121,6 +168,11 @@ class YAXI_API UnsupportedProduct : public std::runtime_error {
          * The recipient is not capable to receive the payment product.
          */
         Recipient,
+
+        /**
+         * Scheduled payments are not supported.
+         */
+        Scheduled,
     };
 
     UnsupportedProduct(std::optional<std::string> userMessage, std::optional<Reason> reason)
@@ -706,6 +758,7 @@ class YAXI_API AccountField {
   public:
     static const OptionalStringField Iban;
     static const OptionalStringField Number;
+    static const OptionalStringField MaskedPan;
     static const OptionalStringField Bic;
     static const OptionalStringField BankCode;
     static const CurrencyField Currency;
@@ -744,10 +797,40 @@ class YAXI_API AccountField::TypeField : public AccountField {
     AccountFilter operator!=(const std::optional<AccountType> &val) const;
 };
 
-struct AccountReference {
+/**
+ * Reference to an account by its ISO 20022 IBAN2007Identifier, with an optional ISO 4217 currency
+ * code for multi-currency accounts.
+ */
+struct IbanAccountReference {
     std::string iban;
-    std::optional<std::string> currency;
+    std::optional<std::string> currency = std::nullopt;
 };
+
+/**
+ * Reference to an account by an account number that is not an IBAN, e.g. ISO 20022
+ * BBANIdentifier, with an optional ISO 4217 currency code for multi-currency accounts.
+ */
+struct NumberAccountReference {
+    std::string number;
+    std::optional<std::string> currency = std::nullopt;
+};
+
+/**
+ * Reference to a card account by its masked payment card number, with an optional ISO 4217
+ * currency code for multi-currency accounts.
+ */
+struct MaskedPanAccountReference {
+    std::string maskedPan;
+    std::optional<std::string> currency = std::nullopt;
+};
+
+using AccountReference =
+    std::variant<IbanAccountReference, NumberAccountReference, MaskedPanAccountReference>;
+
+/**
+ * Reference to a debtor account for payments.
+ */
+using DebtorAccountReference = std::variant<IbanAccountReference>;
 
 enum class PaymentProduct : uint8_t {
     /**
@@ -820,9 +903,19 @@ struct TransferDetails {
 class [[nodiscard]] YAXI_API RoutexClient final {
   public:
     /**
-     * Create a new client, optionally providing a custom URL.
+     * Create a new client, optionally providing an HTTP transport and a custom URL.
+     * Without a transport (an empty `HttpTransport`), the built-in HTTP stack is used.
+     *
+     * Throws `std::invalid_argument` if the URL is invalid, and `std::runtime_error` if the
+     * built-in HTTP stack fails to initialize.
      */
-    explicit RoutexClient(const std::optional<std::string> &url = std::nullopt);
+#ifdef YAXI_NO_BUILTIN_HTTP
+    explicit RoutexClient(HttpTransport transport,
+                          const std::optional<std::string> &url = std::nullopt);
+#else
+    explicit RoutexClient(HttpTransport transport = {},
+                          const std::optional<std::string> &url = std::nullopt);
+#endif
 
     ~RoutexClient();
 
@@ -832,12 +925,22 @@ class [[nodiscard]] YAXI_API RoutexClient final {
     RoutexClient(RoutexClient &&) noexcept;
     RoutexClient &operator=(RoutexClient &&) noexcept;
 
+    /**
+     * System version for the currently established session.
+     *
+     * Returns `std::nullopt` if it is unknown or `ticketId` is not a valid ticket ID.
+     */
     [[nodiscard]] std::optional<std::string> systemVersion(const std::string &ticketId) const;
 
     /**
      * Trace identifier returned with the last request.
      */
     [[nodiscard]] std::optional<TraceId> traceId() const;
+
+    /**
+     * Retrieve trace data of the ticket's service invocation.
+     */
+    [[nodiscard]] Result<std::string> trace(const std::string &ticket) const;
 
     /**
      * Retrieve trace data.
@@ -852,6 +955,8 @@ class [[nodiscard]] YAXI_API RoutexClient final {
      * It can be used to redirect back to a web application or to jump
      * back into the context of a desktop or mobile application.
      * If no redirect URI is set, `RedirectHandle`s will get returned instead of `Redirect`s.
+     *
+     * Throws `std::invalid_argument` if the redirect URI is invalid.
      */
     void setRedirectUri(const std::string &redirectUri);
 
@@ -916,8 +1021,7 @@ class [[nodiscard]] YAXI_API RoutexClient final {
      */
     [[nodiscard]] Result<ServiceResponse>
     balances(const std::variant<Credentials, ConnectionData> &access, const std::string &ticket,
-             const std::vector<AccountReference> &accounts,
-             const std::optional<Session> &session = std::nullopt,
+             const AccountReference &account, const std::optional<Session> &session = std::nullopt,
              const std::optional<bool> &recurringConsents = std::nullopt) const;
 
     /**
@@ -961,11 +1065,35 @@ class [[nodiscard]] YAXI_API RoutexClient final {
                         const ConfirmationContext &confirmationContext) const;
 
     /**
+     * [Standing Orders service](https://docs.yaxi.tech/standing-orders.html).
+     */
+    [[nodiscard]] Result<ServiceResponse>
+    standingOrders(const Credentials &credentials, const std::string &ticket,
+                   const std::optional<Session> &session = std::nullopt,
+                   const std::optional<bool> &recurringConsents = std::nullopt) const;
+
+    /**
+     * Respond to `Dialog` with `InputContext` returned from [Standing Orders
+     * service](https://docs.yaxi.tech/standing-orders.html).
+     */
+    [[nodiscard]] Result<ServiceResponse> respondStandingOrders(const std::string &ticket,
+                                                                const InputContext &inputContext,
+                                                                const std::string &response) const;
+
+    /**
+     * Confirm `Dialog` or `Redirect` with `ConfirmationContext` returned from [Standing Orders
+     * service](https://docs.yaxi.tech/standing-orders.html).
+     */
+    [[nodiscard]] Result<ServiceResponse>
+    confirmStandingOrders(const std::string &ticket,
+                          const ConfirmationContext &confirmationContext) const;
+
+    /**
      * [Collect Payment service](https://docs.yaxi.tech/collect-payment.html).
      */
     [[nodiscard]] Result<ServiceResponse>
     collectPayment(const Credentials &credentials, const std::string &ticket,
-                   const std::optional<AccountReference> &account = std::nullopt,
+                   const std::optional<DebtorAccountReference> &account = std::nullopt,
                    const std::optional<Session> &session = std::nullopt,
                    const std::optional<bool> &recurringConsents = std::nullopt) const;
 
@@ -991,7 +1119,7 @@ class [[nodiscard]] YAXI_API RoutexClient final {
     [[nodiscard]] Result<ServiceResponse>
     transfer(const Credentials &credentials, const std::string &ticket,
              const PaymentProduct &product, const std::vector<TransferDetails> &details,
-             const std::optional<AccountReference> &debtorAccount = std::nullopt,
+             const std::optional<DebtorAccountReference> &debtorAccount = std::nullopt,
              const std::optional<std::string> &debtorName = std::nullopt,
              const std::optional<std::chrono::time_point<std::chrono::system_clock>>
                  &requestedExecutionDate = std::nullopt,

@@ -17,8 +17,15 @@ internal static class AutomaticCategories
     }
     internal static string Classify(Entry entry){
         if(entry.MerchantSource=="own_account"&&!Mmi.IsDirectDebit(entry))return "Umbuchungen";
-        if(entry.Amount>0)return "Einkommen";
+        if(entry.Amount>0&&RecurringCosts.SalaryCredit(entry))return "Einkommen";
         string text=AssignmentRules.Normalize(string.Join(' ',entry.Merchant,entry.BankCounterpartyName,entry.Purpose,entry.AdditionalInformation));
-        return rules.FirstOrDefault(r=>r.Generic.Any(p=>p.IsMatch(text))||r.Merchants.Any(p=>p.IsMatch(text)))?.Category??"Sonstiges";
+        if(entry.Amount<0&&entry.PurposeCode is "RENT" or "MORT")return "Wohnen & Kredit";
+        if(entry.Amount<0&&entry.PurposeCode=="INSU")return "Versicherungen";
+        var merchant=rules.FirstOrDefault(r=>r.Merchants.Any(p=>p.IsMatch(text)));
+        if(merchant!=null)return merchant.Category;
+        if(entry.Amount>0)return "Einkommen";
+        if(Regex.IsMatch(text,@"\b(friseur|frisör|apple pay|kartenzahlung)\b"))return "Essen & Alltag";
+        if(Regex.IsMatch(text,@"\b(reifen|deutschlandticket)\b"))return "Mobilität";
+        return rules.FirstOrDefault(r=>r.Generic.Any(p=>p.IsMatch(text)))?.Category??"Sonstiges";
     }
 }

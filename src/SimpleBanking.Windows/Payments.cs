@@ -67,7 +67,7 @@ internal sealed partial class MainWindow
             OpenSidebarTransfer(account,initial,loadedDraft);
             return;
         }
-        using var form=new TransferWindow(account,initial,demo);if(form.ShowDialog(this)!=DialogResult.OK){if(initial!=null)ReleaseRoundup(initial);return;}
+        using var form=new TransferWindow(account,initial,demo,this);if(form.ShowDialog(this)!=DialogResult.OK){if(initial!=null)ReleaseRoundup(initial);return;}
         CommitTransfer(form,loadedDraft);
     }
     void CommitTransfer(TransferWindow form,TransferDraft? loadedDraft){
@@ -103,12 +103,14 @@ internal sealed partial class MainWindow
         if(index>=0)drafts.RemoveAt(index);
     }
     internal async Task<string> SubmitPayment(TransferDraft draft,bool inlineConfirmed,Action<string>? progress=null,TransferDraft? loadedDraft=null,Func<bool>? confirm=null){
+        if(!demo&&BankingRules.NormalizeIban(draft.Iban) is {Length:22} candidate&&candidate.StartsWith("DE",StringComparison.Ordinal)&&candidate.AsSpan(4,8).SequenceEqual("00000000"))
+            return "Nicht gesendet: Dies ist ein Demo-Konto.";
         if(!RequireUnlocked()||bankBusy||refreshBatchActive)return "Nicht gesendet: Konto gesperrt oder Bankvorgang läuft.";var account=data.Accounts.SingleOrDefault(a=>a.Id==draft.AccountId);if(account==null||account.Currency!="EUR"||BankingRules.Validate(draft)!=null)return "Nicht gesendet: Überweisungsdaten ungültig.";
         if(data.Payments.Any(p=>IsUnresolvedPayment(p)&&p.Draft==draft)){const string unclear="Bankausgang unklar. Bitte zuerst direkt bei der Bank prüfen. Es wird nicht erneut gesendet.";if(!inlineConfirmed)MessageBox.Show(this,unclear);return unclear;}
         if(draft.RoundupId is {} roundupId&&!data.Roundups.Any(p=>p.Id==roundupId&&p.AccountId==draft.AccountId&&p.Amount==draft.Amount&&p.SavingsIban==draft.Iban&&p.Recipient==draft.Name&&p.State=="Vorbereitet"))return "Nicht gesendet: Auftrag ist nicht mehr vorbereitet.";
         var session=data;
         var epoch=securityEpoch;
-        bool Confirm()=>MessageBox.Show(this,(demo?"DEMO — keine echte Zahlung\n\n":"Überweisung verbindlich bei der Bank einreichen?\n\n")+draft.Name+"\n"+draft.Iban+"\n"+UiFormat.Money(draft.Amount,"EUR")+"\n"+draft.Purpose+"\nProdukt: "+(draft.InstantOnly?"Nur Echtzeit":"Echtzeit mit SEPA-Fallback")+"\nAusführung: "+(draft.Date?.ToString("dd.MM.yyyy")??"sofort"),"simplesend · Prüfen",MessageBoxButtons.OKCancel)==DialogResult.OK;
+        bool Confirm()=>MessageBox.Show(this,(demo?"DEMO — keine echte Zahlung\n\n":"Überweisung verbindlich bei der Bank einreichen?\n\n")+draft.Name+"\n"+draft.Iban+"\n"+UiFormat.Money(draft.Amount,"EUR")+"\n"+draft.Purpose+"\nProdukt: "+(draft.StandardOnly||draft.Date!=null?"Normale SEPA-Überweisung":draft.InstantOnly?"Nur Echtzeit":"Echtzeit mit SEPA-Fallback")+"\nAusführung: "+(draft.Date?.ToString("dd.MM.yyyy")??"sofort"),"simplesend · Prüfen",MessageBoxButtons.OKCancel)==DialogResult.OK;
         if(!inlineConfirmed&&!(confirm??Confirm)())
         {
             if(Unlocked&&ReferenceEquals(session,data))ReleaseRoundup(draft);
@@ -130,7 +132,7 @@ internal sealed partial class MainWindow
             await SimpleSendLicense.Validate(data.SimpleSendLicense??"",timeout.Token);timeout.Token.ThrowIfCancellationRequested();
             using var client=new YaxiClient(settings.Integration);using var tickets=new TicketClient();using var callback=new LoopbackCallback();string ticket=await tickets.IssueTransferAsync(true,timeout.Token);
             record=record with{State="Übermittlung begonnen",TicketId=TicketClient.DecodeJwt(ticket)["data"]?["id"]?.GetValue<string>()};data.Payments.Add(record);UpdateRoundupPayment(draft,"Übermittlung begonnen");Save();began=true;
-            var request=new JsonObject{["op"]="transfer",["instantOnly"]=draft.InstantOnly,["ticket"]=ticket,["debtorIban"]=account.Iban,["debtorCurrency"]="EUR",["credentials"]=new JsonObject{["connectionId"]=connection.ProviderId,["userId"]=connection.UserId,["password"]=connection.Password,["connectionData"]=connection.ConnectionData==null?null:JsonSerializer.SerializeToNode(connection.ConnectionData)},["transfer"]=new JsonObject{["amount"]=draft.Amount.ToString("0.00",CultureInfo.InvariantCulture),["currency"]="EUR",["iban"]=draft.Iban,["name"]=draft.Name,["purpose"]=draft.Purpose,["endToEndId"]=record.Id}};
+            var request=new JsonObject{["op"]="transfer",["standardOnly"]=draft.StandardOnly,["instantOnly"]=draft.InstantOnly,["ticket"]=ticket,["debtorIban"]=account.Iban,["debtorCurrency"]="EUR",["credentials"]=new JsonObject{["connectionId"]=connection.ProviderId,["userId"]=connection.UserId,["password"]=connection.Password,["connectionData"]=connection.ConnectionData==null?null:JsonSerializer.SerializeToNode(connection.ConnectionData)},["transfer"]=new JsonObject{["amount"]=draft.Amount.ToString("0.00",CultureInfo.InvariantCulture),["currency"]="EUR",["iban"]=draft.Iban,["name"]=draft.Name,["purpose"]=draft.Purpose,["endToEndId"]=record.Id}};
             if(draft.Date is {} date)request["executionUnix"]=new DateTimeOffset(date.ToDateTime(new TimeOnly(12),DateTimeKind.Local)).ToUnixTimeSeconds();
             void ReportApproval(string message){status.Text=message;progress?.Invoke(message);}
             var response=await new BankFlow(client).RunAsync(request,"Transfer",r=>{

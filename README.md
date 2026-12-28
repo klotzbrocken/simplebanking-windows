@@ -2,7 +2,7 @@
 
 Native Windows-Version von [simplebanking für macOS](https://github.com/klotzbrocken/simplebanking), von Maik Klotz. Kontostand im Systray-Flyout, Umsatzliste und Money Mood, Bankanbindung über YAXI.
 
-**Quellstand 0.24.3 Beta.** Diese Version übernimmt unter anderem den Lastschrift-Wächter, Änderungen an den Auswertungen und Verbesserungen bei TAN-Freigaben aus simplebanking 2.5.0.
+**Entwicklungsstand 0.25.0.** Die Windows-App übernimmt Kontowetter, Finanzstatus und Prognose aus der Mac-Version 2.6.1. Hinzu kommen die Händlersuche in simplesend, ein Puffer je Konto, neue Hinweise und die Suche in den Einstellungen. Der [Abgleich und Prüfbericht](docs/MAC-SYNC-2026-12-28.md) nennt die geprüften Funktionen und offenen Grenzen.
 
 **[Windows 0.24.3 Beta 1: Setup.exe herunterladen](https://github.com/klotzbrocken/simplebanking-windows/releases/download/v0.24.3-beta.1/simplebanking-Beta-Setup.exe)**
 
@@ -28,17 +28,17 @@ Voraussetzungen: PowerShell 7, .NET SDK 10.0.401, Visual Studio 2022/Build Tools
 ./build-setup.ps1
 ```
 
-Der Build lädt NuGet-Abhängigkeiten, das geprüfte YAXI-C++-Paket 0.2.0 und WiX 4.0.6. Die Ausgabe liegt in `app/`; der Installer im Projektverzeichnis. Ohne YAXI-Schlüssel eignet sich das Paket für Demo und Entwicklung. Es werden keine Zugangsdaten aus dem Quellrepository bezogen.
+Der Build lädt NuGet-Abhängigkeiten, das geprüfte YAXI-C++-Paket 0.4.2 und WiX 4.0.6. Die Ausgabe liegt in `app/`; der Installer im Projektverzeichnis. Ohne YAXI-Schlüssel eignet sich das Paket für Demo und Entwicklung. Es werden keine Zugangsdaten aus dem Quellrepository bezogen.
 
 Für einen eigenen Live-Build eine lokale, nicht eingecheckte JSON-Datei mit `KeyId` und `SecretBase64` bereitstellen und `./publish.ps1 -Test -YaxiKeysFile <Dateipfad>` verwenden. Optional sind `TransferKeyId` und `TransferSecretBase64` für simplesend möglich. Schlüssel werden dabei in das Programm eingebettet und sind aus einer ausgelieferten Desktop-App grundsätzlich extrahierbar.
 
-GitHub Actions baut bei Push und Pull Requests ohne Live-Schlüssel. Ein manuell gestarteter Workflow kann mit `live_keys` die Repository-Secrets `YAXI_KEY_ID` und `YAXI_SECRET_BASE64` einbetten. Workflow-Artefakte sind keine automatische Release-Freigabe.
+GitHub Actions baut bei Push und Pull Requests ohne Live-Schlüssel. Ein manuell gestarteter Workflow kann mit `live_keys` die Repository-Secrets `YAXI_KEY_ID` und `YAXI_SECRET_BASE64` einbetten. Für simplesend lassen sich zusätzlich beide Secrets `YAXI_TRANSFER_KEY_ID` und `YAXI_TRANSFER_SECRET_BASE64` setzen. Workflow-Artefakte sind keine automatische Release-Freigabe.
 
 ## Beta-Prüfung
 
-123 lokale Selbsttests, Tray-Lebenszyklus und Demo-Start des Entwicklungsstands wurden erfolgreich geprüft. Bestehende Installation und Tresor-Erhalt wurden lokal geprüft. Eine saubere Erstinstallation auf einem weiteren Rechner, vollständige Bankmatrix, persönliche Windows-Hello-Anmeldung und echte Zahlungen sind noch nicht abgenommen.
+Alle 198 lokalen Selbsttests bestanden, darunter die 40 gemeinsamen Rechenfälle für Windows und Mac. Zusätzlich wurden die Tray-Funktionen und die Oberfläche im Demo-Modus geprüft.
 
-Der Reparaturtest des MSI aus dem Projektordner war erfolgreich. Die EXE-Reparatur aus der paketierten Codex-Umgebung scheiterte an deren AppData-Umleitung; die Wiederholung aus dem normalen Explorer-Kontext steht aus.
+Die Tests umfassen keine echte Bankfreigabe, persönliche Windows-Hello-Anmeldung oder Geldbewegung. Der oben verlinkte Installer gehört weiterhin zum veröffentlichten Stand 0.24.3.
 
 ## Lizenz und Herkunft
 

@@ -35,8 +35,7 @@ internal sealed partial class MainWindow
         if(account==null||(AllAccountsSelected&&CurrentBalance==null))return [];
         var today=DateOnly.FromDateTime(DateTime.Today);
         var months=Enumerable.Range(0,count).Select(offset=>new BalanceMonth(first.AddMonths(offset))).ToArray();
-        var ownIbans=data.Accounts.Select(item=>BankingRules.NormalizeIban(item.Iban)).Where(iban=>iban.Length>0).ToHashSet();
-        var savings=CurrentRecurring.Payments.Where(payment=>payment.Category=="savings").SelectMany(payment=>payment.EntryIds).ToHashSet();
+        var flows=MonthClassification();
         int earliest=count;
         foreach(var entry in data.Entries)
         {
@@ -44,9 +43,7 @@ internal sealed partial class MainWindow
             int index=(entry.Date.Year-first.Year)*12+entry.Date.Month-first.Month;
             earliest=Math.Min(earliest,Math.Max(0,index));
             if(index<0||index>=count)continue;
-            bool ownTransfer=!Mmi.IsDirectDebit(entry)&&(entry.MerchantSource=="own_account"||ownIbans.Contains(BankingRules.NormalizeIban(entry.CounterpartyIban)));
-            if(AllAccountsSelected&&ownTransfer)continue;
-            if(entry.Amount<0&&!ownTransfer&&(Mmi.Kind(entry)=="savings"||savings.Contains(entry.Id)))continue;
+            if(!flows.Includes(entry))continue;
             if(entry.Amount>0)months[index]=months[index] with{Income=months[index].Income+entry.Amount};
             else months[index]=months[index] with{Expenses=months[index].Expenses-entry.Amount};
         }
@@ -149,19 +146,18 @@ internal static class BalanceCardViews
         float axis=area.Bottom-17;
         graphics.DrawLine(line,area.X+3,axis,area.Right-4,axis);
         var labels=new List<RectangleF>();
-        foreach(var payment in RecurringCosts.OutstandingPayments(summary.Payments,start,end,includeSavings:true)
-            .OrderByDescending(payment=>payment.AverageAmount))
+        foreach(var payment in (summary.Forecast?.Year??[]).Where(e=>e.Date<end&&e.Amount<0).OrderBy(e=>e.Amount))
         {
-            var day=RecurringCosts.NextExpected(payment);
+            var day=payment.Date;
             float x=area.X+3+(area.Width-7)*Math.Clamp((float)(day.DayNumber-today.DayNumber)/Math.Max(1,end.DayNumber-today.DayNumber),0,1);
-            var brush=payment.Category=="savings"?neutral:negative;
+            var brush=payment.Savings?neutral:negative;
             graphics.FillEllipse(brush,x-3,axis-3,6,6);
             if(!showLabels)continue;
-            float width=Math.Min(area.Width,graphics.MeasureString(payment.Merchant,font).Width+3);
+            float width=Math.Min(area.Width,graphics.MeasureString(payment.Name,font).Width+3);
             var label=new RectangleF(Math.Clamp(x-width/2,area.Left,area.Right-width),axis-13,width,12);
             if(labels.Any(previous=>previous.IntersectsWith(label)))continue;
             using var format=new StringFormat{Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap};
-            graphics.DrawString(payment.Merchant,font,brush,label,format);
+            graphics.DrawString(payment.Name,font,brush,label,format);
             labels.Add(label);
         }
         string expected=end.ToString("dd.MM.")+(incomeAmount>0?" · "+UiFormat.Money(incomeAmount,currency):"");

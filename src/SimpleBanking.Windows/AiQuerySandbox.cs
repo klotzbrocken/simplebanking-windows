@@ -9,7 +9,7 @@ namespace SimpleBanking;
 // SQLite's authorizer and VM budget enforce isolation independently of the prompt.
 internal static class AiQuerySandbox
 {
-    internal const string Schema="llm_tx(date TEXT, amount REAL, currency TEXT, merchant TEXT, purpose TEXT, category TEXT). Only booked transactions of the selected account. No IBAN or other tables. SQLite SELECT only, no recursive queries; limit 200. Amount is signed; expenses are negative. Dates use yyyy-MM-dd.";
+    internal const string Schema="llm_tx(date TEXT, amount REAL, currency TEXT, merchant TEXT, purpose TEXT, category TEXT, fixed TEXT, savings TEXT). fixed and savings are 'yes' or 'no'. For total spending exclude savings using savings='no'. Only booked transactions of the selected account. No IBAN or other tables. SQLite SELECT only, no recursive queries; limit 200. Amount is signed; expenses are negative. Dates use yyyy-MM-dd.";
     internal static string Validate(string sql){
         sql=AiAssistant.UnwrapCodeBlock(sql).TrimEnd(';').Trim();
         if(sql.Length==0||sql.Length>4000||sql.Contains(';')||!Regex.IsMatch(sql,@"\ASELECT\b",RegexOptions.IgnoreCase)||!Regex.IsMatch(sql,@"\bllm_tx\b",RegexOptions.IgnoreCase))throw new InvalidDataException("Nur eine SELECT-Abfrage auf llm_tx ist erlaubt.");
@@ -20,13 +20,13 @@ internal static class AiQuerySandbox
         if(result!=0){if(db!=IntPtr.Zero)Close(db);throw new InvalidOperationException("Lokale Auswertung nicht verfügbar.");}
         Authorize? authorize=null;Progress? progress=null;
         try{
-            Execute(db,"CREATE TABLE llm_tx(date TEXT,amount REAL,currency TEXT,merchant TEXT,purpose TEXT,category TEXT);");
+            Execute(db,"CREATE TABLE llm_tx(date TEXT,amount REAL,currency TEXT,merchant TEXT,purpose TEXT,category TEXT,fixed TEXT,savings TEXT);");
             Execute(db,"BEGIN;");
-            Check(Prepare(db,"INSERT INTO llm_tx VALUES(?,?,?,?,?,?)",-1,out var insert,out _));
+            Check(Prepare(db,"INSERT INTO llm_tx VALUES(?,?,?,?,?,?,?,?)",-1,out var insert,out _));
             try{foreach(var entry in entries.Where(e=>e.AccountId==accountId&&!e.Pending&&e.Date<=DateOnly.FromDateTime(DateTime.Today))){
                 cancellation.ThrowIfCancellationRequested();
                 BindText(insert,1,entry.Date.ToString("yyyy-MM-dd"),-1,new IntPtr(-1));BindDouble(insert,2,(double)entry.Amount);
-                string[] values=[entry.Currency,AiAssistant.Redact(entry.Merchant),AiAssistant.Redact(entry.Purpose),entry.Category];
+                string[] values=[entry.Currency,AiAssistant.Redact(entry.Merchant),AiAssistant.Redact(entry.Purpose),entry.Category,entry.FixedDisplay?"yes":"no",entry.SavingsDisplay?"yes":"no"];
                 for(int i=0;i<values.Length;i++)BindText(insert,i+3,values[i],-1,new IntPtr(-1));
                 if(Step(insert)!=101)throw new InvalidDataException("Lokale Auswertung konnte nicht vorbereitet werden.");Reset(insert);
             }}finally{Finalize(insert);}

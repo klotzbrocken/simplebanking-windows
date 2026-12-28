@@ -9,8 +9,9 @@ internal sealed partial class DashboardWindow
             var summary=owner.CalculateRecurring(snapshot.Entries,account,today);
             if(summary.Outstanding is {} due){total+=due;known++;}
             foreach(var item in summary.Payments){
-                bool pending=summary.CycleStart is {} start&&summary.CycleEnd is {} end&&RecurringCosts.OutstandingPayments([item],start,end).Any();
-                var next=item.Frequency==PaymentFrequency.Irregular&&item.ContractDue==null?(DateOnly?)null:RecurringCosts.NextExpected(item);
+                var dueEvent=summary.Forecast?.Year.FirstOrDefault(e=>e.Contract==item);
+                bool pending=dueEvent!=null&&dueEvent.Date<summary.CycleEnd&&!dueEvent.Savings;
+                var next=dueEvent?.Date;
                 string status=item.Confidence<.6?"Noch nicht bestätigt":pending?"Im Gehaltszyklus offen":summary.CycleStart is {} cycle&&item.LastDate>=cycle?"Bereits gebucht":next<summary.CycleStart?"Keine aktuelle Wiederkehr":"Außerhalb des Gehaltszyklus";
                 int row=list.Rows.Add(item.Merchant+(snapshot.Accounts.Length>1?" · "+account.Name:""),UiFormat.Money(item.AverageAmount,account.Currency),Subscriptions.Frequency(item.Frequency),next?.ToString("dd.MM.yyyy")??"—",status);
                 list.Rows[row].Tag=(account.Id,item);

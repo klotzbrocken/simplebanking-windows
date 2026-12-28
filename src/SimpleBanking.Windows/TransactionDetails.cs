@@ -6,7 +6,7 @@ internal sealed partial class TransactionDetails : Form
     readonly Func<string>? reminderStatus;
     Func<bool> flushNote=()=>true;
     internal bool FlushNote()=>flushNote();
-    public TransactionDetails(Entry entry, bool hidden, Action<Entry> save, Func<Entry,byte[]?,Entry>? saveMerchantLogo = null,Action<Entry>? createMerchantRule = null,Func<string>? reminderStatus=null,IReadOnlyDictionary<string,string>? categories=null,Action<Entry>? recurringAssignment=null)
+    public TransactionDetails(Entry entry, bool hidden, Action<Entry> save, Func<Entry,byte[]?,Entry>? saveMerchantLogo = null,Action<Entry>? createMerchantRule = null,Func<string>? reminderStatus=null,IReadOnlyDictionary<string,string>? categories=null,Action<Entry>? recurringAssignment=null,Action<Entry,string?,bool>? remember=null,Action<Entry>? rename=null,Action? editRules=null)
     {
         this.entry=entry;this.save=save;this.reminderStatus=reminderStatus;
         Text="Buchungsdetails";ClientSize=new Size(400,688);StartPosition=FormStartPosition.CenterParent;
@@ -40,6 +40,9 @@ internal sealed partial class TransactionDetails : Form
         amountCard.Controls.Add(new Label {Text=hidden?"••••••":UiFormat.Money(entry.Amount,entry.Currency),Width=320,Height=48,Font=new Font("Segoe UI",36,FontStyle.Bold,GraphicsUnit.Pixel),ForeColor=entry.Amount>0?Color.FromArgb(23,112,70):Color.FromArgb(29,29,31),BackColor=Color.Transparent,Margin=Padding.Empty});
         var details=Card();
         Field(details,entry.Amount<0?"Begünstigter":"Zahlungspflichtiger",entry.Merchant);
+        if(rename!=null)details.Controls.Add(DashboardWindow.ActionButton("Händlername ändern …",()=>{rename(this.entry);Close();}));
+        if(MerchantMemory.Wero(entry) is {} source)Label(details,"Bezahlt mit Wero · "+source,12,true);
+        if(DirectDebitWatch.Returnable(entry))Label(details,"Rückgabe bis "+entry.Date.AddDays(56).ToString("dd.MM.yyyy"),12);
         var dates=new Panel {Name="BookingDates",Width=320,Height=56,Margin=new Padding(0,0,0,8),BackColor=Color.Transparent};
         var dateValues=new[]{("Buchungstag",entry.Date.ToString("dd.MM.yyyy")),("Valutadatum",entry.ValueDate?.ToString("dd.MM.yyyy")??"—")};
         for(int i=0;i<dateValues.Length;i++){
@@ -54,15 +57,40 @@ internal sealed partial class TransactionDetails : Form
         int purposeHeight=Math.Clamp(TextRenderer.MeasureText(purpose,Font,new Size(320,0),TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl).Height+8,28,100);
         details.Controls.Add(new TextBox{Name="BookingPurpose",Text=purpose,Multiline=true,ReadOnly=true,BorderStyle=BorderStyle.None,BackColor=Color.White,Width=320,Height=purposeHeight,ScrollBars=purposeHeight==100?ScrollBars.Vertical:ScrollBars.None,Margin=Padding.Empty});
         if(!string.IsNullOrWhiteSpace(entry.AdditionalInformation))Field(details,"Buchungstext",entry.AdditionalInformation);
-        var categoryCard=Card();categoryCard.FlowDirection=FlowDirection.LeftToRight;categoryCard.Padding=new Padding(16,12,16,12);categoryCard.Controls.Add(new Label{Text="Kategorie",BackColor=Color.Transparent,Width=104,Height=28,TextAlign=ContentAlignment.MiddleLeft,Margin=Padding.Empty});
+        var categoryCard=Card();
+        var categoryRow=new FlowLayoutPanel {Width=320,Height=34,Margin=Padding.Empty,WrapContents=false};
+        categoryCard.Controls.Add(categoryRow);
+        categoryRow.Controls.Add(new Label{Text="Kategorie",BackColor=Color.Transparent,Width=104,Height=28,TextAlign=ContentAlignment.MiddleLeft,Margin=Padding.Empty});
         var category=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Width=212,Margin=Padding.Empty};
         var choices=(categories ?? BookingCategories.BuiltIn.ToDictionary(key=>key)).ToDictionary(pair=>pair.Key,pair=>pair.Value);
         choices.TryAdd(entry.Category,entry.Category.StartsWith("custom/",StringComparison.Ordinal)?"Unkategorisiert":entry.Category);
         category.DisplayMember="Value";
         category.ValueMember="Key";
-        category.DataSource=choices.OrderBy(pair=>pair.Value).ToList();
-        category.SelectedValue=entry.Category;
-        category.SelectedIndexChanged+=(_,_)=>{if(category.SelectedValue is string key){var changed=this.entry with {Category=key};save(changed);this.entry=changed;}};categoryCard.Controls.Add(category);
+        category.Items.AddRange(choices.OrderBy(pair=>pair.Value).Cast<object>().ToArray());
+        category.SelectedItem=new KeyValuePair<string,string>(entry.Category,choices[entry.Category]);
+        categoryRow.Controls.Add(category);
+        var all=new CheckBox{Text="Für alle Buchungen dieses Händlers",Checked=true,AutoSize=true,Enabled=MerchantMemory.Key(entry)!=null};
+        if(remember!=null)categoryCard.Controls.Add(all);
+        void SetCategory(string? key)
+        {
+            if(!FlushNote())return;
+            if(remember!=null){remember(this.entry,key,all.Enabled&&all.Checked);Close();return;}
+            var changed=this.entry with{Category=key??AutomaticCategories.Classify(this.entry),CategoryManual=key!=null,Suggested=false};
+            save(changed);this.entry=changed;
+        }
+        category.SelectedIndexChanged+=(_,_)=>{if(category.SelectedItem is KeyValuePair<string,string> item)SetCategory(item.Key);};
+        if(entry.Suggested)categoryCard.Controls.Add(DashboardWindow.ActionButton("Stimmt so",()=>SetCategory(this.entry.Category)));
+        categoryCard.Controls.Add(DashboardWindow.ActionButton("Zurück zur Automatik",()=>SetCategory(null)));
+        if(entry.AppliedRule!=null&&editRules!=null)categoryCard.Controls.Add(DashboardWindow.ActionButton("Eigene Regel ändern …",()=>{Close();editRules();}));
+        if(entry.Amount<0&&!entry.Pending)
+        {
+            var refund=new CheckBox{Text="Erstattung erwartet",AutoSize=true,Checked=entry.RefundExpected!=null};
+            refund.CheckedChanged+=(_,_)=>{
+                var changed=this.entry with{RefundExpected=refund.Checked?DateOnly.FromDateTime(DateTime.Today):null};
+                save(changed);this.entry=changed;
+            };
+            categoryCard.Controls.Add(refund);
+        }
         if(entry.Amount<0&&recurringAssignment!=null)
         {
             var classification=Card();

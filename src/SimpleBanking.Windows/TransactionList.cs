@@ -133,6 +133,5 @@ internal sealed class DateHeading : Control
         var size = TextRenderer.MeasureText(title,font);
         TextRenderer.DrawText(e.Graphics,theme.Text(title),font,new Point(16,10),theme.Secondary,TextFormatFlags.NoPrefix);
         using var pen = new Pen(ThemePalette.Blend(theme.Ink,theme.Surface,.15));
-        e.Graphics.DrawLine(pen,Math.Min(Width-16,16+size.Width+10),20,Width-16,20);
     }
 }

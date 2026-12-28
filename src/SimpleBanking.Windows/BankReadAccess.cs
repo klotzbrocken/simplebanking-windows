@@ -39,7 +39,7 @@ internal sealed class BankReadAccess
         if(connection.ConnectionData is {Length:>0}){
             var fast=Create(true);fast["ticket"]=await issueTicket();cancellation.ThrowIfCancellationRequested();
             try{var result=await run(fast);Remember(connection.Id,service,result);return result;}
-            catch(YaxiException e) when(e.ErrorType is "InterruptError" or "Unauthorized" or "InvalidCredentials"){}
+            catch(YaxiException e) when(e.ErrorType is "InterruptError" or "Unauthorized"){}
         }
         cancellation.ThrowIfCancellationRequested();
         RequireInteractive(allowInteractive);

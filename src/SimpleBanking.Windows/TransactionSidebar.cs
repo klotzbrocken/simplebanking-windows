@@ -25,7 +25,7 @@ internal sealed partial class MainWindow
     void OpenSidebarTransfer(Account account,TransferDraft? initial,TransferDraft? loadedDraft)
     {
         CloseSidebarDashboard();
-        var form=new TransferWindow(account,initial,demo)
+        var form=new TransferWindow(account,initial,demo,this)
         {
             TopLevel=false,FormBorderStyle=FormBorderStyle.None,Dock=DockStyle.Fill,MinimumSize=Size.Empty
         };
@@ -147,14 +147,14 @@ internal sealed partial class MainWindow
         {
             var oldest = data.Accounts.Count>0 && data.Accounts.All(a=>a.BalanceFetchedAt.HasValue)
                 ? data.Accounts.Min(a=>a.BalanceFetchedAt) : null;
-            string allBalance=oldest.HasValue && !BalancesHidden && BalancePresentation.Aggregate(data.Accounts) is {} total
-                ? " · "+UiFormat.Money(total,data.Accounts[0].Currency) : "";
+            string allBalance=!BalancesHidden && BalancePresentation.Aggregate(data.Accounts)!=null
+                ? " · "+UiFormat.Money(data.Accounts.Sum(DisplayAmount),data.Accounts[0].Currency) : "";
             AcceptAccountDrop(Action("Alle Konten"+allBalance,SelectAllAccounts,unifiedAccounts),null);
             if(oldest.HasValue && !BalancesHidden)
                 transactionSidebar.Controls.Add(DashboardWindow.Label("Ältester Abruf "+oldest.Value.ToLocalTime().ToString("g"),11));
             void AccountRow(Account account)
             {
-                string amount=!BalancesHidden && account.BalanceKnown ? " · "+UiFormat.Money(account.Balance,account.Currency) : "";
+                string amount=!BalancesHidden && account.BalanceKnown ? " · "+UiFormat.Money(DisplayAmount(account),account.Currency) : "";
                 var button=Action(account.Name+amount,()=>SelectFlyoutAccount(data.Accounts.FindIndex(item=>item.Id==account.Id)),
                     !unifiedAccounts&&SelectedAccount?.Id==account.Id);
                 if(Theme.BankLogos)
@@ -176,7 +176,7 @@ internal sealed partial class MainWindow
             foreach(var group in data.AccountGroups)
             {
                 var members=data.Accounts.Where(account=>account.GroupId==group.Id).ToArray();
-                string amount=!BalancesHidden&&BalancePresentation.Aggregate(members) is {} sum?" · "+UiFormat.Money(sum,members[0].Currency):"";
+                string amount=!BalancesHidden&&BalancePresentation.Aggregate(members) is {} sum?" · "+UiFormat.Money(members.Sum(DisplayAmount),members[0].Currency):"";
                 string prefix=group.Collapsed?"▸ ":"▾ ";
                 var groupButton=Action(prefix+group.Name+amount,()=>CommitGroups(data.Accounts,
                     data.AccountGroups.Select(item=>item.Id==group.Id?item with{Collapsed=!item.Collapsed}:item).ToList()));
@@ -194,7 +194,8 @@ internal sealed partial class MainWindow
         });
         Section("Auswertungen",()=>
         {
-            Action("Money Mass Index",()=>ShowSidebarDashboard(0));
+            Action("Finanzstatus",()=>ShowSidebarDashboard(0));
+            Action("Prognose",()=>ShowSidebarDashboard(7));
             Action("Fixkosten",()=>ShowSidebarDashboard(5));
             Action("Abos & Verträge",()=>ShowSidebarDashboard(1));
             Action("Ausgabenkalender",()=>ShowSidebarDashboard(2));

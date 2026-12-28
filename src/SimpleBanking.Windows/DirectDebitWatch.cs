@@ -5,6 +5,7 @@ internal sealed record DirectDebitAlert(Entry Entry, bool NewCreditor);
 
 internal static class DirectDebitWatch
 {
+    internal static bool Returnable(Entry e)=>IsDebit(e)&&!e.Pending&&!(e.BankTransactionCode+" "+e.AdditionalInformation).Contains("B2B",StringComparison.OrdinalIgnoreCase)&&!e.BankTransactionCode.Contains("CARD",StringComparison.OrdinalIgnoreCase);
     internal static bool IsDebit(Entry entry)
     {
         if (entry.Amount >= 0) return false;
@@ -90,7 +91,8 @@ internal sealed partial class MainWindow
         list.Columns.Add("Gläubiger", 200);
         list.Columns.Add("Gläubiger-ID", 160);
         list.Columns.Add("Anzahl", 60);
-        list.Columns.Add("Letzte Abbuchung", 155);
+        list.Columns.Add("Letzte Abbuchung", 136);
+        list.Columns.Add("Rückgabe bis", 110);
         var groups = snapshot.Entries.Where(e => !e.Pending && DirectDebitWatch.IsDebit(e))
             .GroupBy(e => DirectDebitWatch.Creditor(e) ?? "")
             .Select(g => (g.Key, Count: g.Count(), Last: g.OrderByDescending(e => e.Date).First()))
@@ -98,7 +100,7 @@ internal sealed partial class MainWindow
         foreach (var group in groups)
         {
             string[] columns = ["", group.Last.Merchant, group.Last.CreditorId, group.Count.ToString(),
-                group.Last.Date.ToString("dd.MM.yyyy")];
+                group.Last.Date.ToString("dd.MM.yyyy"),DirectDebitWatch.Returnable(group.Last)?group.Last.Date.AddDays(56).ToString("dd.MM.yyyy"):"—"];
             list.Items.Add(new ListViewItem(columns) { Tag = (group.Key, group.Last),
                 Checked = data.ReviewedDirectDebitCreditors.Contains(group.Key) });
         }

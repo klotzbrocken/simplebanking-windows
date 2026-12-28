@@ -2,10 +2,10 @@ param([switch]$Native, [switch]$Test, [string]$YaxiKeysFile)
 . "$PSScriptRoot/scripts/environment.ps1"
 if ($Native) {
     if (!(Get-Command cl.exe -ErrorAction SilentlyContinue)) { throw 'In einer x64 Developer PowerShell für Visual Studio mit C++-Buildtools starten.' }
-    $package = Join-Path $buildRoot 'routex-client-cxx.0.2.0.zip'
+    $package = Join-Path $buildRoot 'routex-client-cxx.0.4.2.zip'
     $sdk = Join-Path $buildRoot 'routex'
-    if (!(Test-Path $package)) { Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/routex-client-cxx/0.2.0/routex-client-cxx.0.2.0.nupkg' -OutFile $package }
-    if ((Get-FileHash $package).Hash -ne '512148E158CCEA0E39ADC6915C2BD90E6EC58E88006B3CED916154FFD2C0804E') { throw 'YAXI-Paket: SHA256 stimmt nicht überein.' }
+    if (!(Test-Path $package)) { Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/routex-client-cxx/0.4.2/routex-client-cxx.0.4.2.nupkg' -OutFile $package }
+    if ((Get-FileHash $package).Hash -ne 'D6924C7E1A2594CC408C586B4ADB183CB88AF460ABFBE5758257BAC14EF2D114') { throw 'YAXI-Paket: SHA256 stimmt nicht überein.' }
     Expand-Archive $package $sdk -Force
     $lib = Join-Path $PSScriptRoot 'native/lib'
     New-Item -ItemType Directory -Force $lib | Out-Null
@@ -16,7 +16,6 @@ if ($Native) {
     $crt = Get-ChildItem "$env:VCToolsRedistDir/x64" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
     if (!$crt) { throw 'Visual-C++-Laufzeit nicht gefunden.' }
     Copy-Item "$($crt.FullName)/*.dll" $lib -Force
-    & "$PSScriptRoot/scripts/build-standing-orders.ps1" -OutputDirectory $lib
 }
 $properties = @()
 if ($YaxiKeysFile) { $properties += "-p:YaxiKeysFile=$((Resolve-Path $YaxiKeysFile).Path)" }

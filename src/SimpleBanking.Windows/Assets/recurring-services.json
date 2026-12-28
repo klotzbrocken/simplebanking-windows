@@ -185,6 +185,11 @@
     "Category": "telecom"
   },
   {
+    "Pattern": "otelo",
+    "Name": "Otelo",
+    "Category": "telecom"
+  },
+  {
     "Pattern": "vodafone",
     "Name": "Vodafone",
     "Category": "telecom"

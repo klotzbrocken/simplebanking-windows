@@ -48,7 +48,7 @@ internal sealed class HeaderIcon : Button
             case "all":g.DrawPolygon(pen,new Point[]{new(4,10),new(14,5),new(24,10),new(14,15)});g.DrawLines(pen,new Point[]{new(4,14),new(14,19),new(24,14)});g.DrawLines(pen,new Point[]{new(4,18),new(14,23),new(24,18)});break;
             default:using(var ink=new SolidBrush(pen.Color))foreach(int x in new[]{7,13,19})g.FillEllipse(ink,x,13,3,3);break;
         }
-        if(Badge>0){using var badge=new SolidBrush(Color.FromArgb(222,125,43));g.FillEllipse(badge,17,0,11,11);using var font=new Font("Segoe UI",7,FontStyle.Bold,GraphicsUnit.Pixel);TextRenderer.DrawText(g,Math.Min(9,Badge).ToString(),font,new Rectangle(17,0,11,11),Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);}
+        if(Badge>0){using var badge=new SolidBrush(Color.FromArgb(222,125,43));g.FillEllipse(badge,20,1,7,7);}
         if(Focused&&ShowFocusCues){using var focus=new Pen(pen.Color,1){DashStyle=DashStyle.Dot};g.DrawEllipse(focus,2,2,extent-4,extent-4);}
     }
     protected override void Dispose(bool disposing){if(disposing)tip.Dispose();base.Dispose(disposing);}

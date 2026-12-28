@@ -52,6 +52,18 @@ internal static class BankArtwork
         var result=new Bitmap(size,size);
         using var g=Graphics.FromImage(result);g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
         float scale=Math.Min((float)size/source.Width,(float)size/source.Height);
-        float w=source.Width*scale,h=source.Height*scale;g.DrawImage(source,(size-w)/2,(size-h)/2,w,h);return result;
+        float w=source.Width*scale,h=source.Height*scale;
+        if(!ThemeStyling.Current.IsDark)g.DrawImage(source,(size-w)/2,(size-h)/2,w,h);
+        else
+        {
+            var ink=ThemeStyling.Current.Ink;
+            using var tint=new System.Drawing.Imaging.ImageAttributes();
+            tint.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix {
+                Matrix00=0,Matrix11=0,Matrix22=0,Matrix40=ink.R/255f,Matrix41=ink.G/255f,Matrix42=ink.B/255f
+            });
+            var area=Rectangle.Round(new RectangleF((size-w)/2,(size-h)/2,w,h));
+            g.DrawImage(source,area,0,0,source.Width,source.Height,GraphicsUnit.Pixel,tint);
+        }
+        return result;
     }
 }

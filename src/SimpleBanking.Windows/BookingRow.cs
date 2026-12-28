@@ -13,13 +13,13 @@ internal sealed class BookingRow : Control
     readonly string categoryLabel;
     readonly Color categoryTint;
     internal BookingRow(Entry entry, bool hidden, bool categories, bool pendingAsPill,ThemePalette? theme=null,string? categoryLabel=null,Color? categoryTint=null) {
-        this.categoryLabel=categoryLabel??entry.Category;
+        this.categoryLabel=(categoryLabel??entry.Category)+(entry.Suggested?" ?":"");
         this.categoryTint=categoryTint??BookingCategories.Tint(entry.Category);
         this.theme=theme??ThemePalette.For(new());SetStyle(ControlStyles.SupportsTransparentBackColor,true);BackColor=Color.Transparent;
         this.entry=entry; this.hidden=hidden; this.categories=categories; pendingPill = entry.Pending && pendingAsPill; logo=this.theme.MerchantLogos?MerchantArtwork.Load(entry):null;
         Height = categories || pendingPill ? 62 : 48; Margin=Padding.Empty; TabStop=true; Cursor=Cursors.Hand;
         SetStyle(ControlStyles.Selectable|ControlStyles.StandardClick|ControlStyles.StandardDoubleClick|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint|ControlStyles.UserPaint,true);
-        AccessibleRole=AccessibleRole.ListItem; AccessibleName=entry.Merchant + ", " + (hidden ? "Betrag verborgen" : UiFormat.Money(entry.Amount,entry.Currency));
+        AccessibleRole=AccessibleRole.ListItem; AccessibleName=entry.Merchant + ", " + (hidden ? "Betrag verborgen" : (entry.RoundedDisplay?decimal.Round(entry.Amount,0,MidpointRounding.AwayFromZero).ToString("N0")+" "+(entry.Currency=="EUR"?"€":entry.Currency):UiFormat.Money(entry.Amount,entry.Currency)));
         hint.SetToolTip(this,entry.Purpose); SizeChanged+=(_,_)=>Invalidate();
     }
     internal void SetSelected(bool value) { selected=value; Invalidate(); }
@@ -41,7 +41,7 @@ internal sealed class BookingRow : Control
         using var small=theme.Font(12);
         using var body=theme.Font(11);
         var flags=TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine;
-        string amount=hidden ? "••••" : UiFormat.Money(entry.Amount,entry.Currency);
+        string amount=hidden ? "••••" : (entry.RoundedDisplay?decimal.Round(entry.Amount,0,MidpointRounding.AwayFromZero).ToString("N0")+" "+(entry.Currency=="EUR"?"€":entry.Currency):UiFormat.Money(entry.Amount,entry.Currency));
         int amountWidth=Math.Min(Width/2,TextRenderer.MeasureText(amount,main).Width+4);
         int amountLeft=Width-14-amountWidth;
         int textRight=amountLeft-10-(entry.Note.Length>0?14:0);
@@ -60,8 +60,7 @@ internal sealed class BookingRow : Control
             {
                 int left=inline?purposeLeft:70;
                 int width=Math.Min(pillWidth,textRight-left);
-                var fill=ThemePalette.Blend(theme.Surface,categoryTint,.22);
-                if (width>12) Pill(g,categoryLabel,small,new Point(left,inline?center-8:center+3),width,theme.Ink,fill);
+                if(width>12)TextRenderer.DrawText(g,categoryLabel,small,new Rectangle(left,inline?center-10:center+1,width,20),Tone(theme.Secondary),flags);
                 if (inline) purposeLeft+=Math.Max(0,width)+8;
             }
         }

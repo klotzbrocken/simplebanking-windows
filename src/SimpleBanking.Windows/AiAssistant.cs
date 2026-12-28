@@ -50,7 +50,10 @@ internal static class AiAssistant
         using var client=handler==null?new HttpClient():new HttpClient(handler,false);client.Timeout=TimeSpan.FromSeconds(45);
         using var request=new HttpRequestMessage(HttpMethod.Post,url);bool anthropic=config.Provider=="Anthropic";
         if(anthropic){request.Headers.Add("x-api-key",key);request.Headers.Add("anthropic-version","2023-06-01");request.Content=JsonContent.Create(new{model="claude-haiku-4-5",max_tokens=2000,temperature=.2,stream=onText!=null,system=prompt,messages=new[]{new{role="user",content=message}}});}
-        else{request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);request.Content=JsonContent.Create(new{model=config.Provider=="OpenAI"?"gpt-4o-mini":"mistral-small-latest",max_tokens=2000,temperature=.2,stream=onText!=null,messages=new[]{new{role="system",content=prompt},new{role="user",content=message}}});}
+        else{request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);var messages = new[]{new{role="system",content=prompt},new{role="user",content=message}};
+            request.Content=config.Provider=="OpenAI"
+                ? JsonContent.Create(new{model="gpt-6-luna",max_completion_tokens=2000,reasoning_effort="none",stream=onText!=null,messages})
+                : JsonContent.Create(new{model="mistral-small-latest",max_tokens=2000,temperature=.2,stream=onText!=null,messages});}
         using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,cancellation);if(!response.IsSuccessStatusCode)throw new InvalidOperationException((int)response.StatusCode switch{401 or 403=>"API-Key oder Anbieterfreigabe prüfen.",429=>"Anbieterlimit erreicht. Bitte später erneut versuchen.",_=>"KI-Anfrage fehlgeschlagen (HTTP "+(int)response.StatusCode+")."});
         if(onText!=null){using var stream=await response.Content.ReadAsStreamAsync(cancellation);using var reader=new StreamReader(stream);return await ReadStream(reader,anthropic,onText,cancellation);}
         var body=await response.Content.ReadFromJsonAsync<JsonObject>(cancellation);string? text=anthropic?string.Join("\n",body?["content"]?.AsArray().Where(c=>c?["type"]?.GetValue<string>()=="text").Select(c=>c!["text"]!.GetValue<string>())??[]):body?["choices"]?[0]?["message"]?["content"]?.GetValue<string>();
@@ -76,7 +79,13 @@ internal sealed partial class MainWindow
     internal void SaveAiSettings()=>Save();
     internal void OpenAiChat(){
         if(!RequireUnlocked()||SelectedAccount is not {} account)return;
-        using var dialog=new AiChatWindow(account,()=>data.Entries.ToArray(),()=>data.Ai,()=>Unlocked,demo);dialog.ShowDialog(this);
+        using var dialog=new AiChatWindow(account,()=>{
+            var flows=MonthClassification();
+            return data.Entries.Where(e=>e.AccountId==account.Id&&!e.Pending).Select(e=>e with {
+                FixedDisplay=flows.IsFixed(e), SavingsDisplay=!flows.Includes(e),
+                Category=CategoryLabel(e.Category)
+            }).ToArray();
+        },()=>data.Ai,()=>Unlocked,demo);dialog.ShowDialog(this);
     }
     internal async void CategorizeAi(){
         if(!RequireUnlocked()||SelectedAccount is not {} account)return;var rows=data.Entries.Where(e=>e.AccountId==account.Id&&!e.Pending&&!e.CategoryManual&&BookingFilters.Matches(e,BookingFilter.Uncategorized)).Take(50).ToArray();

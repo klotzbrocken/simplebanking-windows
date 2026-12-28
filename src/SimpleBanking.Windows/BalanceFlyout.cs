@@ -97,7 +97,7 @@ internal sealed class BalanceFlyout : Form
     internal void RefreshCards()
     {
         OnSizeChanged(EventArgs.Empty);Padding=owner.Theme.Border.HasValue?new Padding(3):Padding.Empty;
-        var accounts=owner.FlyoutAccounts();BackColor=owner.Theme.Surface;send.Tint=pin.Tint=owner.Theme.Secondary;send.TextMode=pin.TextMode=!owner.Theme.GlyphControls;
+        var accounts=owner.FlyoutAccounts();BackColor=BalancePresentation.Create(owner.CurrentBalance,owner.Preferences).Bottom;send.Tint=pin.Tint=owner.Theme.Secondary;send.TextMode=pin.TextMode=!owner.Theme.GlyphControls;
         slots.UpdateAccounts(accounts,owner.SelectedAccountIndex,owner.AllAccountsSelected,BalancePresentation.Create(owner.CurrentBalance,owner.Preferences),owner.Theme.BankLogos);
         float scale=DeviceDpi/96f;
         if(owner.QuickSendAccountId==null&&quickSend!=null){quickSend.Dispose();quickSend=null;}
