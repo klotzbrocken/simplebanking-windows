@@ -20,8 +20,24 @@ try {
     $process = Start-Process -FilePath $installed -ArgumentList @('--self-test', '--report', ('"' + $smoke + '"')) -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne 0) { throw "Selbsttests der Installation endeten mit Exitcode $($process.ExitCode)." }
     $report = Get-Content -LiteralPath $smoke -Raw | ConvertFrom-Json
-    if ($report.failed -ne 0 -or !($report.tests.name -contains 'Standing orders helper exchanges JSON with the Windows client')) {
-        throw 'Der installierte Build hat die vollständigen Selbsttests nicht bestanden.'
+    $names = @($report.tests | ForEach-Object { $_.name })
+    if ($report.failed -ne 0 -or $report.passed -ne $names.Count -or
+        @($report.tests | Where-Object { $_.passed -ne $true }).Count -gt 0) {
+        throw 'Die installierte Anwendung meldet fehlgeschlagene oder unvollständige Tests.'
+    }
+    # Standing orders now use the same native SDK as balance and transaction reads.
+    foreach ($required in @(
+        'Native Yaxi ABI and repeated handle lifetime',
+        'Bank standing orders preserve the booking and do not charge the cycle twice',
+        'Standing order dates preserve the contractual day and the end date'
+    )) {
+        if ($required -notin $names) { throw "Installierter Test fehlt: $required" }
+    }
+    $baseline = Join-Path $logDirectory 'test-results.json'
+    if (Test-Path -LiteralPath $baseline) {
+        $build = Get-Content -LiteralPath $baseline -Raw | ConvertFrom-Json
+        $differences = Compare-Object -ReferenceObject @($build.tests.name) -DifferenceObject $names
+        if ($differences) { throw "Abweichende Testliste der Installation: $($differences.InputObject -join ', ')" }
     }
     $process = Start-Process -FilePath $installed -ArgumentList @('--demo','--smoke-test') -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne 0) { throw "Der installierte Demo-Start endete mit Exitcode $($process.ExitCode)." }
